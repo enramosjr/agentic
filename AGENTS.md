@@ -96,11 +96,11 @@ Every task, from a one-line prompt to an autonomous milestone, follows one lifec
 
 ## 3. OKF Structure Overview
 
-The OKF bundle resides in `knowledge/` (OKF v0.2 layout; `okf.py init` creates it): `index.md`, `log.md`, and the sections `project/`, `capabilities/`, `specifications/`, `history/`, `concepts/`, `playbooks/`, plus the §9 work queue and status under `project/`. What each holds and when it changes: section `Bundle layout`.
+The OKF bundle resides in `knowledge/` (`okf.py init` creates it as OKF v0.3): `index.md`, `log.md`, and the sections `project/`, `capabilities/`, `specifications/`, `history/`, `concepts/`, `playbooks/`, plus the §9 work queue and status under `project/`. What each holds and when it changes: section `Bundle layout`.
 
 ### 3.1 OKF Tooling (`.ai/scripts/okf.py`) — Script First
 
-Any OKF operation the script covers MUST go through it instead of reading, grepping, or hand-editing `knowledge/`. It is deterministic, stdlib-only (Python 3.9+), and prints compact output. Read a full document only when you need its prose. The command for each need: section `Script commands` or `okf.py --help`; record checks with `lifecycle.py run` and `stamp verified --run`.
+Any OKF operation the script covers MUST go through it instead of reading, grepping, or hand-editing `knowledge/`. It runs offline on Python 3.9+ with a bundled YAML parser and prints compact output. Read a full document only when you need its prose. The command for each need: section `Script commands` or `okf.py --help`; record checks with `lifecycle.py run` and `stamp verified --run`.
 
 **When a command fails**, its error is one line and names the fix (a missing doc lists close matches; `affected` outside git asks for explicit paths). Correct the invocation and rerun; you MUST NOT fall back to reading or grepping `knowledge/` by hand.
 
@@ -124,9 +124,9 @@ Vendored code or submodules that carry their own OKF bundle SHOULD have behavior
 
 ## 5. OKF Document Standards & Evidence Hierarchy
 
-### 5.1 Required YAML Frontmatter (OKF v0.2)
+### 5.1 YAML Frontmatter (OKF v0.3)
 
-Reserved `index.md` and `log.md` files carry no concept frontmatter (the bundle root `index.md` only `okf_version`); every other document needs YAML frontmatter with a non-empty `type`. `okf.py new` writes the recommended fields and `okf.py validate` checks them. Per-file rules, the field template, and actor string formats: section `Frontmatter`.
+Reserved `index.md` and `log.md` files carry no concept frontmatter. The root index may carry bundle metadata. A concept requires YAML frontmatter with a non-empty string `type`. `okf.py new` writes the recommended fields. Per-file rules, the field template, and actor string formats are in the `Frontmatter` section.
 
 ### 5.2 Strict Evidence Hierarchy
 Claims in OKF documents MUST adhere to this evidence hierarchy:

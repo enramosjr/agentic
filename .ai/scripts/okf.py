@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Deterministic operations on an Open Knowledge Format (OKF v0.2) bundle.
+"""Deterministic operations on an Open Knowledge Format (OKF v0.3) bundle.
 
 Agents call this instead of reading, indexing, editing, or validating
-``knowledge/`` by hand. Standard library only; Python 3.9+.
+``knowledge/`` by hand. Python 3.9+ with a bundled YAML parser.
 
 Run ``python3 .ai/scripts/okf.py --help`` for the command list.
 """
@@ -18,12 +18,14 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import unquote, quote
 import fnmatch
+import io
+import math
 import stat
 
 sys.dont_write_bytecode = True  # Importing the shared helper must not dirty adopter worktrees.
@@ -32,7 +34,7 @@ import review_guard
 import framework_policy
 import process_runtime
 
-OKF_VERSION = "0.2"
+OKF_VERSION = "0.3"
 STANDARD_SECTIONS = (
     "project",
     "capabilities",
@@ -100,10 +102,21 @@ _KEY_RE = re.compile(r"^([A-Za-z_][\w.-]*)[ \t]*:(?:[ \t]+(.*))?$")
 _FIELD_NAME_RE = re.compile(r"^[A-Za-z_][\w.-]*$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIMESTAMP_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+    r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$"
 )
 _INT_RE = re.compile(r"^[-+]?\d+$")
 _FLOAT_RE = re.compile(r"^[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?$")
+_CORE_INT = re.compile(r"(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)\Z")
+_CORE_FLOAT = re.compile(
+    r"(?:[-+]?(?:(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|\.(?:inf|Inf|INF))|\.(?:nan|NaN|NAN))\Z"
+)
+_CORE_RULES = [
+    ("tag:yaml.org,2002:null", re.compile(r"(?:null|Null|NULL|~|)\Z")),
+    ("tag:yaml.org,2002:bool", re.compile(r"(?:true|True|TRUE|false|False|FALSE)\Z")),
+    ("tag:yaml.org,2002:int", _CORE_INT),
+    ("tag:yaml.org,2002:float", _CORE_FLOAT),
+]
+_TYPED_KEY_TAGS = frozenset(tag for tag, _ in _CORE_RULES)
 _PLAIN_RE = re.compile(r"^[\w./][\w ./()+'-]*$")
 _AMBIGUOUS_PLAIN = frozenset(
     {"true", "false", "yes", "no", "on", "off", "null", "~", "y", "n"}
@@ -111,6 +124,7 @@ _AMBIGUOUS_PLAIN = frozenset(
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 _LINK_RE = re.compile(r"\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'(][^)]*)?\)")
+_REFERENCE_LINK_RE = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*<?([^\s>]+)>?")
 _TASK_HEADING_RE = re.compile(r"^###\s+(\S+)\s+(?:—|–|--?)\s+(.+?)\s*$")
 _TASK_FIELD_RE = re.compile(r"^[-*]\s+([A-Za-z][\w ]*?):\s*(.*?)\s*$")
 
@@ -120,38 +134,76 @@ class OkfError(Exception):
 
 
 class FrontmatterError(OkfError):
-    """Frontmatter is missing a terminator or outside the supported YAML subset."""
+    """Frontmatter is missing a terminator or is not a valid YAML mapping."""
 
 
-# --------------------------------------------------------------------------
-# YAML subset: the frontmatter shapes OKF documents actually use.
-# Scalars, quoted strings, flow lists/maps, one-level block maps, and block
-# lists of scalars or flat maps. Anything else is rejected, not guessed.
-# --------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _YamlKey:
+    tag: str
+    value: object
+    spelling: str = field(compare=False, repr=False)
 
 
-def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip())
+def _yaml(mode: str):
+    # Import only when reading or editing YAML. Hooks also import this module.
+    archive = Path(__file__).with_name("_vendor") / "ruamel_yaml-0.18.16.zip"
+    sys.path.insert(0, str(archive))
+    try:
+        from ruamel.yaml import YAML
+        from ruamel.yaml.nodes import ScalarNode, SequenceNode
+        from ruamel.yaml.resolver import VersionedResolver
+    finally:
+        sys.path.pop(0)
+
+    class CoreResolver(VersionedResolver):
+        @property
+        def versioned_resolver(self):
+            # YAML 1.2.2 §10.3.2. Merge keys and implicit timestamps are
+            # library extensions. RFC 3339 validation uses the original text.
+            return {None: _CORE_RULES}
+
+    parser = YAML(typ=mode, pure=True)
+    parser.Resolver = CoreResolver
+
+    class TypedKeyNode(ScalarNode):
+        pass
+
+    def typed_key(key):
+        # Clone keys so an anchor used elsewhere as a value keeps its native type.
+        if isinstance(key, ScalarNode) and key.tag in _TYPED_KEY_TAGS:
+            return TypedKeyNode(key.ctag, key.value, key.start_mark, key.end_mark, key.style, key.comment)
+        if isinstance(key, SequenceNode):
+            return SequenceNode(key.ctag, [typed_key(item) for item in key.value],
+                                key.start_mark, key.end_mark, key.flow_style, key.comment)
+        return key
+
+    class KeyComposer(parser.Composer):
+        def compose_mapping_node(self, anchor):
+            node = super().compose_mapping_node(anchor)
+            node.value = [(typed_key(key), value) for key, value in node.value]
+            return node
+
+    class KeyConstructor(parser.Constructor):
+        def construct_object(self, node, deep=False):
+            value = super().construct_object(node, deep)
+            if isinstance(node, TypedKeyNode):
+                if isinstance(value, float) and math.isnan(value):
+                    value = ".nan"
+                return _YamlKey(node.tag, value, node.value)
+            return value
+
+    class KeyRepresenter(parser.Representer):
+        pass
+
+    KeyRepresenter.add_representer(_YamlKey, lambda self, key: self.represent_scalar(key.tag, key.spelling))
+    parser.Composer = KeyComposer
+    parser.Constructor = KeyConstructor
+    parser.Representer = KeyRepresenter
+    parser.preserve_quotes = True
+    return parser
 
 
-def _strip_comment(raw: str) -> str:
-    quote: str | None = None
-    i = 0
-    while i < len(raw):
-        ch = raw[i]
-        if quote:
-            if quote == '"' and ch == "\\":
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-        elif ch in "\"'" and (i == 0 or raw[i - 1] in " \t[{,:"):
-            quote = ch
-        elif ch == "#" and (i == 0 or raw[i - 1] in " \t"):
-            return raw[:i].rstrip()
-        i += 1
-    return raw
-
+# Keep command-line scalar syntax compatible with existing `set` callers.
 
 def _split_flow(inner: str, line: int) -> list[str]:
     parts: list[str] = []
@@ -234,107 +286,40 @@ def parse_scalar(raw: str, line: int = 0) -> object:
     return s
 
 
-def _inline_value(raw: str | None, line: int) -> object:
-    return parse_scalar(_strip_comment(raw or ""), line)
-
-
-def _parse_block_list(content: list[tuple[int, str]]) -> list[object]:
-    items: list[object] = []
-    dash_indent = _indent(content[0][1])
-    current: dict[str, object] | None = None
-    for lineno, line in content:
-        indent = _indent(line)
-        stripped = line.strip()
-        if indent == dash_indent and (stripped == "-" or stripped.startswith("- ")):
-            rest = stripped[1:].strip()
-            match = None if rest[:1] in ("'", '"', "[", "{") else _KEY_RE.match(rest)
-            if match:
-                current = {match.group(1): _inline_value(match.group(2), lineno)}
-                items.append(current)
-            else:
-                current = None
-                items.append(_inline_value(rest, lineno))
-            continue
-        if current is None or indent <= dash_indent:
-            raise FrontmatterError(f"line {lineno}: misplaced list content: {stripped!r}")
-        match = _KEY_RE.match(stripped)
-        if not match:
-            raise FrontmatterError(f"line {lineno}: expected 'key: value' in list item")
-        current[match.group(1)] = _inline_value(match.group(2), lineno)
-    return items
-
-
-def _parse_block(block: list[tuple[int, str]]) -> object:
-    content = [
-        (lineno, line)
-        for lineno, line in block
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    if not content:
-        return None
-    if content[0][1].strip().startswith("-"):
-        return _parse_block_list(content)
-    mapping: dict[str, object] = {}
-    base = _indent(content[0][1])
-    for lineno, line in content:
-        if _indent(line) != base:
-            raise FrontmatterError(f"line {lineno}: nesting deeper than one level is not supported")
-        match = _KEY_RE.match(line.strip())
-        if not match:
-            raise FrontmatterError(f"line {lineno}: expected 'key: value'")
-        mapping[match.group(1)] = _inline_value(match.group(2), lineno)
-    return mapping
-
-
 def parse_frontmatter(text: str, first_line: int = 2) -> dict[str, object]:
     """Parse frontmatter text (without fences). ``first_line`` is its file line."""
-    result: dict[str, object] = {}
-    lines = text.split("\n")
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        lineno = first_line + i
-        if not line.strip() or line.lstrip().startswith("#"):
-            i += 1
-            continue
-        if line[0].isspace() or line.startswith("-"):
-            raise FrontmatterError(f"line {lineno}: unexpected indentation: {line.strip()!r}")
-        match = _KEY_RE.match(line.rstrip())
-        if not match:
-            raise FrontmatterError(f"line {lineno}: expected 'key: value'")
-        key, raw = match.group(1), match.group(2)
-        if key in result:
-            raise FrontmatterError(f"line {lineno}: duplicate key {key!r}")
-        i += 1
-        if raw is not None and _strip_comment(raw).strip():
-            result[key] = _inline_value(raw, lineno)
-            continue
-        block: list[tuple[int, str]] = []
-        while i < len(lines) and (
-            not lines[i].strip() or lines[i][0].isspace() or lines[i].startswith("-")
-        ):
-            block.append((first_line + i, lines[i]))
-            i += 1
-        result[key] = _parse_block(block)
+    parser = _yaml("safe")
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        result = parser.load("\n" * (first_line - 1) + text)
+    except (YAMLError, ValueError, TypeError, OverflowError, RecursionError) as error:
+        raise FrontmatterError(str(error)) from error
+    if not isinstance(result, dict):
+        raise FrontmatterError("frontmatter must be a YAML mapping")
     return result
 
 
 def dump_scalar(value: object) -> str:
     """Render a value in inline (flow) YAML form."""
+    if isinstance(value, _YamlKey):
+        return dump_scalar(value.value) if value.value != ".nan" else ".nan"
     if value is None:
         return "null"
     if value is True:
         return "true"
     if value is False:
         return "false"
+    if isinstance(value, float) and not math.isfinite(value):
+        return ".nan" if math.isnan(value) else "-.inf" if value < 0 else ".inf"
     if isinstance(value, (int, float)):
         return str(value)
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return "[" + ", ".join(dump_scalar(item) for item in value) + "]"
     if isinstance(value, dict):
         if not value:
             return "{}"
-        return "{ " + ", ".join(f"{k}: {dump_scalar(v)}" for k, v in value.items()) + " }"
+        return "{ " + ", ".join(f"{dump_scalar(k)}: {dump_scalar(v)}" for k, v in value.items()) + " }"
     text = str(value)
     if _TIMESTAMP_RE.match(text) or _DATE_RE.match(text):
         return text
@@ -342,10 +327,54 @@ def dump_scalar(value: object) -> str:
         _PLAIN_RE.match(text)
         and not text.endswith(" ")
         and text.lower() not in _AMBIGUOUS_PLAIN
-        and not _FLOAT_RE.match(text)
+        and not _CORE_INT.fullmatch(text)
+        and not _CORE_FLOAT.fullmatch(text)
     ):
         return text
     return json.dumps(text, ensure_ascii=False)
+
+
+def _check_yaml_tree(value: object) -> None:
+    active: set[int] = set()
+    seen: set[int] = set()
+
+    def visit(node: object) -> None:
+        if not isinstance(node, (dict, list, tuple)):
+            return
+        identity = id(node)
+        if identity in active:
+            raise FrontmatterError("recursive YAML alias cannot be edited or displayed as JSON")
+        if identity in seen:
+            return
+        active.add(identity)
+        for child in node.values() if isinstance(node, dict) else node:
+            visit(child)
+        active.remove(identity)
+        seen.add(identity)
+
+    visit(value)
+
+
+def _json_yaml(value: object) -> object:
+    """Project YAML keys to JSON strings without shadowing literal string keys."""
+    if isinstance(value, list):
+        return [_json_yaml(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return dump_scalar(value)
+    if not isinstance(value, dict):
+        return value
+    result = {key: _json_yaml(item) for key, item in value.items() if isinstance(key, str)}
+    for key, item in value.items():
+        if isinstance(key, str):
+            continue
+        if isinstance(key, _YamlKey):
+            label = f"!!{key.tag.rsplit(':', 1)[-1]} {dump_scalar(key)}"
+        else:
+            label = f"!yaml {dump_scalar(key)}"
+        while label in result:
+            label = "!" + label
+        result[label] = _json_yaml(item)
+    return result
 
 
 def dump_entry(key: str, value: object) -> list[str]:
@@ -356,7 +385,7 @@ def dump_entry(key: str, value: object) -> list[str]:
             if isinstance(item, dict) and item:
                 for position, (k, v) in enumerate(item.items()):
                     prefix = "  - " if position == 0 else "    "
-                    lines.append(f"{prefix}{k}: {dump_scalar(v)}")
+                    lines.append(f"{prefix}{dump_scalar(k)}: {dump_scalar(v)}")
             else:
                 lines.append(f"  - {dump_scalar(item)}")
         return lines
@@ -366,11 +395,11 @@ def dump_entry(key: str, value: object) -> list[str]:
 def split_frontmatter(text: str) -> tuple[str | None, str, int]:
     """Return (frontmatter text or None, body, 1-based file line of the body)."""
     lines = text.split("\n")
-    if lines[0].rstrip() != "---":
+    if lines[0].removesuffix("\r") != "---":
         return None, text, 1
     for i in range(1, len(lines)):
-        if lines[i].rstrip() in ("---", "..."):
-            return "\n".join(lines[1:i]), "\n".join(lines[i + 1 :]), i + 2
+        if lines[i].removesuffix("\r") == "---":
+            return "\n".join(lines[1:i]) + "\n", "\n".join(lines[i + 1 :]), i + 2
     raise FrontmatterError("unterminated frontmatter (missing closing '---')")
 
 
@@ -398,11 +427,13 @@ def _key_span(lines: list[str], key: str) -> tuple[int, int] | None:
 
 def update_frontmatter(text: str, updates: dict[str, object]) -> str:
     """Replace or append top-level keys, leaving every other line untouched."""
-    fm, body, body_line = split_frontmatter(text)
+    fm, body, _ = split_frontmatter(text)
     lines: list[str] = []
     if fm is not None:
-        parse_frontmatter(fm)
-        lines = fm.split("\n")
+        original = parse_frontmatter(fm)
+        _check_yaml_tree(original)
+        updates = {key: _merge_metadata(original.get(key), value) for key, value in updates.items()}
+        lines = fm.splitlines()
     else:
         body = text
     for key, value in updates.items():
@@ -414,7 +445,26 @@ def update_frontmatter(text: str, updates: dict[str, object]) -> str:
             lines.extend(rendered)
         else:
             lines[span[0] : span[1]] = rendered
-    return "---\n" + "\n".join(lines) + "\n---\n" + body
+    rendered = "\n".join(lines) + "\n"
+    if fm is not None:
+        expected = {**original, **updates}
+        try:
+            if parse_frontmatter(rendered) != expected:
+                raise FrontmatterError("the line edit changed other YAML values")
+        except FrontmatterError:
+            parser = _yaml("rt")
+            mapping = parser.load(fm)
+            mapping.update(updates)
+            stream = io.StringIO()
+            parser.dump(mapping, stream)
+            rendered = stream.getvalue()
+    return "---\n" + rendered + "---\n" + body
+
+
+def _merge_metadata(previous: object, value: object) -> object:
+    if isinstance(previous, dict) and isinstance(value, dict):
+        return {**previous, **{key: _merge_metadata(previous.get(key), item) for key, item in value.items()}}
+    return value
 
 
 # --------------------------------------------------------------------------
@@ -426,7 +476,7 @@ def update_frontmatter(text: str, updates: dict[str, object]) -> str:
 class Doc:
     path: Path
     rel: str
-    kind: str  # "root-index" | "index" | "log" | "concept"
+    kind: str  # "root-index" | "index" | "log" | "concept" | "markdown"
     meta: dict[str, object] | None
     body: str
     body_line: int
@@ -448,7 +498,7 @@ class Doc:
 
     def tags(self) -> list[str]:
         value = self.meta.get("tags") if self.meta else None
-        return [str(tag) for tag in value] if isinstance(value, list) else []
+        return [tag for tag in _items(value) if isinstance(tag, str)]
 
 
 def read_text(path: Path) -> str:
@@ -480,14 +530,26 @@ def _doc_kind(rel: str) -> str:
 
 
 def load_doc(bundle: Path, path: Path) -> Doc:
-    text = read_text(path)
     rel = path.relative_to(bundle).as_posix()
     kind = _doc_kind(rel)
+    try:
+        if not _is_within(path.resolve(), bundle.resolve()):
+            return Doc(path, rel, kind, None, "", 1, "document resolves outside the bundle")
+    except (OSError, RuntimeError, ValueError):
+        return Doc(path, rel, kind, None, "", 1, "document path cannot be resolved")
+    try:
+        text = read_text(path)
+    except UnicodeError:
+        return Doc(path, rel, kind, None, "", 1, "document is not valid UTF-8")
     try:
         fm, body, body_line = split_frontmatter(text)
         meta = parse_frontmatter(fm) if fm is not None else None
     except FrontmatterError as error:
         return Doc(path, rel, kind, None, text, 1, str(error))
+    if kind == "concept" and not str((meta or {}).get("type") or "").strip():
+        kind = "markdown"
+    elif kind == "concept" and not isinstance(meta["type"], str):
+        kind = "markdown"
     return Doc(path, rel, kind, meta, body, body_line)
 
 
@@ -496,7 +558,7 @@ def _is_hidden(path: Path, bundle: Path) -> bool:
 
 
 def iter_docs(bundle: Path) -> list[Doc]:
-    paths = sorted(p for p in bundle.rglob("*.md") if p.is_file() and not _is_hidden(p, bundle))
+    paths = sorted(p for p in bundle.rglob("*.md") if _bundle_member(bundle, p) and p.is_file())
     return [load_doc(bundle, path) for path in paths]
 
 
@@ -542,6 +604,16 @@ def _is_within(path: Path, root: Path) -> bool:
     return True
 
 
+def _bundle_member(bundle: Path, path: Path) -> bool:
+    try:
+        target = path.resolve()
+        root = bundle.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return (_is_within(target, root) and _is_within(path, bundle)
+            and not _is_hidden(target, root) and not _is_hidden(path, bundle))
+
+
 def bundle_path(bundle: Path, raw: str) -> Path:
     """Resolve a doc path given relative to cwd, the repo, or the bundle."""
     path = Path(raw)
@@ -554,21 +626,37 @@ def bundle_path(bundle: Path, raw: str) -> Path:
     return path
 
 
-def resolve_spec_path(bundle: Path, doc_path: Path, value: str) -> Path | None:
+def _path_target(bundle: Path, doc_path: Path, value: str) -> Path | None:
+    if _SCHEME_RE.match(value) or value.startswith("//"):
+        return None
+    path = unquote(re.split(r"[?#]", value, maxsplit=1)[0])
+    if not path:
+        return doc_path
+    base = bundle if path.startswith("/") else doc_path.parent
+    return Path(os.path.normpath(base / path.lstrip("/")))
+
+
+def resolve_spec_path(
+    bundle: Path, doc_path: Path, value: str, *, legacy_field: bool = False
+) -> Path | None:
     """Resolve an OKF link or path field (SPEC §6.1, §6.2).
 
     URLs return None, ``/x`` is bundle-relative, anything else is relative to the document.
     """
-    if _SCHEME_RE.match(value):
+    target = _path_target(bundle, doc_path, value)
+    if target is None or not _is_within(target, bundle) or not _bundle_member(bundle, target):
         return None
-    if value.startswith("/"):
-        return Path(os.path.normpath(bundle / value.lstrip("/")))
-    return Path(os.path.normpath(doc_path.parent / value))
+    if legacy_field and not value.startswith("/") and not target.exists():
+        fallback = _path_target(bundle, bundle / "index.md", value)
+        if fallback is not None and _is_within(fallback, bundle) and _bundle_member(bundle, fallback):
+            if fallback.exists():
+                return fallback
+    return target
 
 
 def existing_doc(bundle: Path, raw: str) -> Doc:
     path = bundle_path(bundle, raw)
-    if not path.is_file():
+    if not _bundle_member(bundle, path) or not path.is_file():
         raise OkfError(f"no such OKF document: {raw}{_suggest(bundle, raw)}")
     return load_doc(bundle, path)
 
@@ -577,7 +665,7 @@ def _suggest(bundle: Path, raw: str) -> str:
     rels = sorted(
         p.relative_to(bundle).as_posix()
         for p in bundle.rglob("*.md")
-        if p.is_file() and not _is_hidden(p, bundle)
+        if _bundle_member(bundle, p) and p.is_file()
     )
     stem = Path(raw).stem
     matches = [r for r in rels if Path(r).stem == stem] or difflib.get_close_matches(raw, rels, n=3, cutoff=0.4)
@@ -588,10 +676,12 @@ def _suggest(bundle: Path, raw: str) -> str:
 
 def markdown_outside_bundle(bundle: Path, raw: str) -> Doc | None:
     """Load an existing Markdown file outside the bundle, such as a persona or agent role file."""
-    if not Path(raw).is_absolute() and (bundle / raw).is_file():
+    if not Path(raw).is_absolute() and os.path.lexists(bundle / raw):
         return None
     repo = bundle.parent
     for candidate in (Path.cwd() / raw, repo / raw):
+        if _is_within(Path(os.path.normpath(candidate)), bundle):
+            continue
         path = candidate.resolve()
         if path.suffix == ".md" and path.is_file() and not _is_within(path, bundle):
             return load_doc(repo if _is_within(path, repo) else path.parent, path)
@@ -599,7 +689,7 @@ def markdown_outside_bundle(bundle: Path, raw: str) -> Doc | None:
 
 
 def require_bundle(bundle: Path) -> None:
-    if not (bundle / "index.md").is_file():
+    if not bundle.is_dir():
         raise OkfError(f"no OKF bundle at {bundle} (run `okf.py init`)")
 
 
@@ -626,10 +716,10 @@ def _slug(text: str) -> str:
 
 def _index_block(bundle: Path, directory: Path) -> str:
     entries: list[str] = []
-    children = sorted(p for p in directory.iterdir() if not p.name.startswith("."))
+    children = sorted(p for p in directory.iterdir() if _bundle_member(bundle, p))
     for child in children:
-        if child.is_dir():
-            entries.append(f"- [{child.name}/]({child.name}/index.md)")
+        if child.is_dir() and not child.is_symlink():
+            entries.append(f"- [{child.name}/]({quote(child.name)}/index.md)")
     has_log = False
     for child in children:
         if not child.is_file() or child.suffix != ".md" or child.name == "index.md":
@@ -638,8 +728,10 @@ def _index_block(bundle: Path, directory: Path) -> str:
             has_log = True
             continue
         doc = load_doc(bundle, child)
+        if doc.kind != "concept" or doc.error:
+            continue
         title = doc.title.replace("[", "\\[").replace("]", "\\]")
-        entry = f"- [{title}]({child.name})"
+        entry = f"- [{title}]({quote(child.name)})"
         description = doc.field("description").strip()
         if description:
             entry += f" — {description}"
@@ -658,10 +750,10 @@ def _render_index(existing: str | None, block: str, directory: Path, is_root: bo
         else:
             header = f"# {directory.name.replace('-', ' ').replace('_', ' ').title()}\n\n"
         return header + block + "\n"
-    start = existing.find(INDEX_BEGIN)
-    end = existing.find(INDEX_END)
-    if start != -1 and end > start:
-        return existing[:start] + block + existing[end + len(INDEX_END) :]
+    parts = _index_parts(existing)
+    if parts is not None:
+        before, _, after = parts
+        return before + block + after
     return existing.rstrip("\n") + "\n\n" + block + "\n"
 
 
@@ -670,12 +762,23 @@ def _render_index(existing: str | None, block: str, directory: Path, is_root: bo
 def reindex(bundle: Path, *, check: bool = False) -> list[Path]:
     """Regenerate the marked listing block in every index.md; return changed files."""
     directories = [bundle] + sorted(
-        p for p in bundle.rglob("*") if p.is_dir() and not _is_hidden(p, bundle)
+        p for p in bundle.rglob("*") if not p.is_symlink() and _bundle_member(bundle, p) and p.is_dir()
     )
     changed: list[Path] = []
     for directory in directories:
         index = directory / "index.md"
-        existing = read_text(index) if index.is_file() else None
+        if not _bundle_member(bundle, index):
+            if check:
+                changed.append(index)
+                continue
+            raise OkfError(f"unsafe index path: {index}")
+        try:
+            existing = read_text(index) if index.is_file() else None
+        except UnicodeError as error:
+            if check:
+                changed.append(index)
+                continue
+            raise OkfError(f"index is not valid UTF-8: {index}") from error
         rendered = _render_index(existing, _index_block(bundle, directory), directory, directory == bundle)
         if rendered != existing:
             changed.append(index)
@@ -732,13 +835,16 @@ def append_log(bundle: Path, message: str, day: date, *, once: str | None = None
 def read_project_rules(bundle: Path) -> dict:
     """Validate OKF metadata at consumer boundaries without a helper import cycle."""
     path = learning.rules_path(bundle.parent)
+    if not _is_within(path, bundle):
+        return {}
+    if not _bundle_member(bundle, path):
+        raise learning.LearningError("unsafe rules document path")
     if path.exists():
         doc = load_doc(bundle, path)
         if doc.error:
             raise learning.LearningError(f'invalid rules document frontmatter: {doc.error}')
-        errors = [issue.message for issue in _check_concept(doc, bundle, display(bundle, doc.rel)) if issue.level == 'error']
-        if errors:
-            raise learning.LearningError('invalid rules document frontmatter: ' + '; '.join(errors))
+        if doc.kind != "concept":
+            raise learning.LearningError("invalid rules document frontmatter: missing type")
     return learning.read_rules(bundle.parent)
 
 
@@ -787,13 +893,14 @@ class Issue:
 
 def _check_links(doc: Doc, bundle: Path, where: str) -> Iterator[Issue]:
     for lineno, line in _lines_outside_fences(doc):
-        for target in _LINK_RE.findall(re.sub(r"`[^`]*`", "", line)):
+        targets = _LINK_RE.findall(re.sub(r"`[^`]*`", "", line))
+        reference = _REFERENCE_LINK_RE.match(line)
+        if reference:
+            targets.append(reference[1])
+        for target in targets:
             if target.startswith("#"):
                 continue
-            relative = unquote(target.split("#", 1)[0].split("?", 1)[0])
-            if not relative:
-                continue
-            resolved = resolve_spec_path(bundle, doc.path, relative)
+            resolved = resolve_spec_path(bundle, doc.path, target)
             if resolved is not None and not resolved.exists():
                 yield Issue("error", where, lineno, f"broken link: {target}")
 
@@ -820,7 +927,93 @@ def _check_log(doc: Doc, where: str) -> Iterator[Issue]:
         previous = day
 
 
-def _check_concept(doc: Doc, bundle: Path, where: str) -> Iterator[Issue]:
+def _items(value: object) -> list:
+    return value if isinstance(value, list) else [] if value is None or value == "" else [value]
+
+
+def _instant(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.utcoffset() is not None else None
+    raw = str(value)
+    try:
+        if _DATE_RE.fullmatch(raw):
+            return datetime.combine(date.fromisoformat(raw), datetime.min.time(), timezone.utc)
+        if _TIMESTAMP_RE.fullmatch(raw):
+            return datetime.fromisoformat(raw.upper().replace("Z", "+00:00"))
+    except ValueError:
+        pass
+    return None
+
+
+def verification_events(meta: dict) -> Iterator[tuple[str, datetime]]:
+    """Read valid events in document order, including historical verification."""
+    for event in _items(meta.get("verified")):
+        if isinstance(event, dict):
+            actor, at = event.get("by"), _instant(event.get("at"))
+            if isinstance(actor, str) and actor.strip() and at is not None:
+                yield actor, at
+
+
+def _current_verifications(meta: dict) -> Iterator[tuple[str, datetime]]:
+    generated = meta.get("generated")
+    if not _items(generated):
+        yield from verification_events(meta)
+        return
+    edited = _instant(generated.get("at")) if isinstance(generated, dict) else None
+    if edited is not None:
+        yield from ((actor, at) for actor, at in verification_events(meta) if at >= edited)
+
+
+def trust_tier(meta: dict) -> str:
+    actors = [actor for actor, _ in _current_verifications(meta)]
+    if any(actor.startswith("human:") and actor[6:] for actor in actors):
+        return "human-reviewed"
+    return "machine-confirmed" if actors else "unverified"
+
+
+def freshness(meta: dict, now: datetime) -> str:
+    value = meta.get("stale_after")
+    if not _items(value):
+        return "unspecified"
+    deadline = _instant(value)
+    if deadline is None:
+        return "malformed"
+    return "stale" if now >= deadline else "fresh"
+
+
+def _status(doc: Doc) -> str:
+    value = (doc.meta or {}).get("status")
+    return str(value) if _items(value) else "stable"
+
+
+def _current_docs(bundle: Path, docs: list[Doc], all_docs: list[Doc]) -> list[Doc]:
+    by_path = {doc.path.resolve(): doc for doc in all_docs}
+    legacy = _legacy_path_fields(bundle)
+    current: dict[str, Doc] = {}
+    for doc in docs:
+        visited: set[str] = set()
+        while _status(doc) == "deprecated" and doc.rel not in visited:
+            visited.add(doc.rel)
+            value = (doc.meta or {}).get("superseded_by")
+            target = resolve_spec_path(bundle, doc.path, value, legacy_field=legacy) if isinstance(value, str) else None
+            replacement = by_path.get(target.resolve()) if target is not None else None
+            if replacement is None:
+                break
+            doc = replacement
+        if _status(doc) == "stable":
+            current[doc.rel] = doc
+    return list(current.values())
+
+
+def _legacy_path_fields(bundle: Path) -> bool:
+    index = bundle / "index.md"
+    if not _bundle_member(bundle, index) or not index.is_file():
+        return True
+    version = (load_doc(bundle, index).meta or {}).get("okf_version")
+    return version is None or str(version) in {"0.1", "0.2"}
+
+
+def _check_concept(doc: Doc, bundle: Path, where: str, legacy: bool) -> Iterator[Issue]:
     meta = doc.meta
     if meta is None:
         yield Issue("error", where, None, "concept document has no YAML frontmatter")
@@ -832,22 +1025,23 @@ def _check_concept(doc: Doc, bundle: Path, where: str) -> Iterator[Issue]:
     if missing:
         yield Issue("warning", where, None, f"missing recommended fields: {', '.join(missing)}")
     status = meta.get("status")
-    if status is not None and status not in STATUS_VALUES:
+    if _items(status) and (not isinstance(status, str) or status not in STATUS_VALUES):
         yield Issue("warning", where, None, f"status {status!r} not in {sorted(STATUS_VALUES)}")
     evidence = meta.get("evidence")
-    if evidence is not None and evidence not in EVIDENCE_VALUES:
+    if _items(evidence) and (not isinstance(evidence, str) or evidence not in EVIDENCE_VALUES):
         yield Issue("warning", where, None, f"evidence {evidence!r} not in {sorted(EVIDENCE_VALUES)}")
     tags = meta.get("tags")
-    if tags is not None and not isinstance(tags, list):
-        yield Issue("warning", where, None, "'tags' should be a list")
+    if any(not isinstance(tag, str) for tag in _items(tags)):
+        yield Issue("warning", where, None, "'tags' should contain strings")
     generated = meta.get("generated")
     if generated is not None and not (isinstance(generated, dict) and generated.get("by")):
         yield Issue("warning", where, None, "'generated' should be a map with 'by' (and 'at')")
     verified = meta.get("verified")
-    events = [] if verified is None else verified if isinstance(verified, list) else [verified]
-    if not all(isinstance(event, dict) and event.get("by") and event.get("at") for event in events):
+    events = _items(verified)
+    if not all(isinstance(event, dict) and isinstance(event.get("by"), str)
+               and event["by"].strip() and _instant(event.get("at")) for event in events):
         yield Issue("warning", where, None, "'verified' should be a {by, at} map or a list of them")
-    actors = {event.get("by") for event in events if isinstance(event, dict)}
+    actors = {actor for actor, _ in _current_verifications(meta)}
     if evidence == "validated-runtime" and not actors - {None, SCAN_ONLY_ACTOR}:
         yield Issue(
             "warning",
@@ -855,65 +1049,76 @@ def _check_concept(doc: Doc, bundle: Path, where: str) -> Iterator[Issue]:
             None,
             "evidence 'validated-runtime' needs verification by an executed test, not a repository scan",
         )
-    sources = meta.get("sources")
-    if sources is None:
-        return
-    if not isinstance(sources, list):
-        yield Issue("warning", where, None, "'sources' should be a list")
-        return
-    for source in sources:
+    if _items(meta.get("stale_after")) and _instant(meta["stale_after"]) is None:
+        yield Issue("warning", where, None, "malformed stale_after timestamp")
+    for field in ("resource", "computation", "superseded_by", "executor", "attester"):
+        value = meta.get(field)
+        if field in ("executor", "attester"):
+            value = value.get("resource") if isinstance(value, dict) else None
+        if field == "superseded_by" and status != "deprecated":
+            continue
+        if isinstance(value, str) and value:
+            resolved = resolve_spec_path(bundle, doc.path, value, legacy_field=legacy)
+            if resolved is not None and not resolved.exists():
+                yield Issue("warning", where, None, f"{field} target not found: {value}")
+    for source in _items(meta.get("sources")):
         resource = source.get("resource") if isinstance(source, dict) else None
         if not isinstance(resource, str) or not resource.strip():
             yield Issue("warning", where, None, "each 'sources' entry needs a 'resource'")
             continue
-        resolved = resolve_spec_path(bundle, doc.path, resource)
-        if resolved is not None and not resolved.exists():
+        resolved = resolve_spec_path(bundle, doc.path, resource, legacy_field=legacy)
+        if resolved is not None and not resolved.exists() and not any(char.isspace() for char in resource):
             yield Issue("warning", where, None, f"source resource not found: {resource}")
 
 
-def validate(bundle: Path) -> list[Issue]:
+def validate(bundle: Path, *, governance: bool = False) -> list[Issue]:
     if not bundle.is_dir():
         return [Issue("error", display(bundle, ""), None, "bundle directory does not exist")]
     issues: list[Issue] = []
-    if not (bundle / "index.md").is_file():
-        issues.append(Issue("error", display(bundle, "index.md"), None, "bundle root index.md is missing"))
+    legacy = _legacy_path_fields(bundle)
+    if not _bundle_member(bundle, bundle / "index.md") or not (bundle / "index.md").is_file():
+        issues.append(Issue("error" if governance else "warning", display(bundle, "index.md"), None,
+                            "bundle root index.md is missing"))
     for doc in iter_docs(bundle):
         where = display(bundle, doc.rel)
         if doc.error:
             issues.append(Issue("error", where, None, doc.error))
             continue
-        if doc.kind == "root-index":
-            extra = sorted(set(doc.meta or {}) - {"okf_version"})
-            if extra:
-                issues.append(Issue("error", where, None, f"root index frontmatter may only contain okf_version (found {', '.join(extra)})"))
-        elif doc.kind in ("index", "log") and doc.meta is not None:
+        if doc.kind in ("index", "log") and doc.meta is not None:
             issues.append(Issue("error", where, None, f"{doc.path.name} must not have frontmatter"))
         if doc.kind == "log":
             issues.extend(_check_log(doc, where))
         elif doc.kind == "concept":
-            issues.extend(_check_concept(doc, bundle, where))
-            if doc.rel == QUEUE_DOC:
+            issues.extend(_check_concept(doc, bundle, where, legacy))
+            if governance and doc.rel == QUEUE_DOC:
                 try:
                     archived = _archived_tasks(bundle)
                 except OkfError:
                     archived = []  # The archive's own frontmatter error is reported on its own entry.
                 issues.extend(_check_queue(doc, where, archived))
-            elif doc.rel == ARCHIVE_DOC:
+            elif governance and doc.rel == ARCHIVE_DOC:
                 issues.extend(_check_queue(doc, where))
-            elif doc.rel == STATUS_DOC and len(doc.body) > STATUS_BUDGET_CHARS:
+            elif governance and doc.rel == STATUS_DOC and len(doc.body) > STATUS_BUDGET_CHARS:
                 issues.append(Issue("warning", where, None,
                                     f"status body is {len(doc.body)} chars (budget {STATUS_BUDGET_CHARS}); "
                                     "every handoff prints it, so keep current facts and link evidence (§9.6)"))
-        issues.extend(_check_links(doc, bundle, where))
+        elif doc.kind == "markdown":
+            if governance:
+                issues.append(Issue("error", where, None, "frontmatter requires a non-empty 'type' for adopter records"))
+            else:
+                issues.append(Issue("warning", where, None, "skipped Markdown without a non-empty string type"))
+        for issue in _check_links(doc, bundle, where):
+            issues.append(issue if governance else Issue("warning", issue.path, issue.line, issue.message))
     for index in reindex(bundle, check=True):
         rel = index.relative_to(bundle).as_posix()
         issues.append(Issue("warning", display(bundle, rel), None, "index is out of date (run `okf.py reindex`)"))
-    try:
-        rules = read_project_rules(bundle)
-        issues.extend(Issue(level, display(bundle, 'project/rules.md'), None, message)
-                      for level, message in learning.source_issues(bundle.parent, rules))
-    except (learning.LearningError, OSError, UnicodeError) as error:
-        issues.append(Issue('error', display(bundle, 'project/rules.md'), None, str(error)))
+    if governance:
+        try:
+            rules = read_project_rules(bundle)
+            issues.extend(Issue(level, display(bundle, 'project/rules.md'), None, message)
+                          for level, message in learning.source_issues(bundle.parent, rules))
+        except (learning.LearningError, OSError, UnicodeError) as error:
+            issues.append(Issue('error', display(bundle, 'project/rules.md'), None, str(error)))
     return issues
 
 
@@ -968,20 +1173,30 @@ def _normalize_resource(resource: str) -> str:
     return resource.rstrip("/")
 
 
-def affected(bundle: Path, changed: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+def affected(
+    bundle: Path, changed: list[str], *, include_bundle: bool = False
+) -> tuple[dict[str, list[str]], list[str]]:
     """Map changed repo paths to concept docs whose ``sources`` cover them."""
     bundle_prefix = bundle.name + "/"
-    changed = sorted({path for path in changed if not path.startswith(bundle_prefix)})
+    changed = sorted({path for path in changed if include_bundle or not path.startswith(bundle_prefix)})
     repo = bundle.parent
     hits: dict[str, list[str]] = {}
     covered: set[str] = set()
+    legacy = _legacy_path_fields(bundle)
     for doc in iter_docs(bundle):
-        if doc.kind != "concept" or not doc.meta or not isinstance(doc.meta.get("sources"), list):
+        if doc.kind != "concept" or not doc.meta:
             continue
         resources: list[str] = []
-        for source in doc.meta["sources"]:
+        for source in _items(doc.meta.get("sources")):
             raw = source.get("resource") if isinstance(source, dict) else None
-            resolved = resolve_spec_path(bundle, doc.path, raw) if isinstance(raw, str) else None
+            if not isinstance(raw, str):
+                continue
+            resolved = resolve_spec_path(bundle, doc.path, raw, legacy_field=legacy)
+            # Adopter evidence may cite repository source outside the bundle.
+            # Match the path lexically here without reading the cited resource.
+            candidate = _path_target(bundle, doc.path, raw)
+            if resolved is None and candidate is not None and not _is_within(candidate, bundle):
+                resolved = candidate
             if resolved is not None and resolved != repo and _is_within(resolved, repo):
                 resources.append(resolved.relative_to(repo).as_posix())
         matched = [
@@ -1012,20 +1227,8 @@ def _sync_ignored(path: str, globs: list[str]) -> bool:
 
 
 def _verified_epoch(meta: dict) -> float:
-    """Latest ``verified.at`` as a UTC timestamp; absent or unparsable counts as the epoch."""
-    verified = meta.get("verified")
-    events = verified if isinstance(verified, list) else [verified]
-    latest = 0.0
-    for event in events:
-        raw = str(event.get("at", "")) if isinstance(event, dict) else ""
-        try:
-            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        latest = max(latest, stamp.timestamp())
-    return latest
+    """Latest current verification as a UTC timestamp."""
+    return max((at.timestamp() for _, at in _current_verifications(meta)), default=0.0)
 
 
 def sync_violations(bundle: Path, rev: str) -> list[dict[str, str]]:
@@ -1408,7 +1611,7 @@ def checkpoint(bundle: Path, *, audit: bool = True) -> list[Check]:
             checks.append(_merge_driver_check(bundle))
 
     if audit:
-        errors = [issue for issue in validate(bundle) if issue.level == "error"]
+        errors = [issue for issue in validate(bundle, governance=True) if issue.level == "error"]
         checks.append(Check("okf validate", not errors, "0 errors" if not errors else f"{len(errors)} error(s); first: {errors[0].render()}"))
     return checks
 
@@ -1833,17 +2036,22 @@ def _merge_log(base: str, ours: str, theirs: str) -> str | None:
 
 
 def _index_parts(text: str) -> tuple[str, list[str], str] | None:
-    start, end = text.find(INDEX_BEGIN), text.find(INDEX_END)
-    if start == -1 or end < start:
+    try:
+        _, body, _ = split_frontmatter(text)
+    except FrontmatterError:
         return None
-    lines = [line for line in text[start + len(INDEX_BEGIN) : end].split("\n") if line.strip()]
-    return text[:start], lines, text[end + len(INDEX_END) :]
+    match = re.search(rf"^{INDEX_BEGIN}$\n(.*?)^{INDEX_END}$", body, re.MULTILINE | re.DOTALL)
+    if match is None:
+        return None
+    offset = len(text) - len(body)
+    lines = [line for line in match[1].splitlines() if line.strip()]
+    return text[:offset + match.start()], lines, text[offset + match.end():]
 
 
 def _index_order(line: str) -> tuple[int, str]:
     """reindex order: directories, then documents by file name, then the change log."""
     target = re.search(r"\]\(([^)]*)\)", line)
-    path = target.group(1) if target else line
+    path = unquote(target.group(1)) if target else line
     if path.endswith("/index.md"):
         return 0, path
     return (2, path) if path == "log.md" else (1, path)
@@ -2187,24 +2395,30 @@ def cmd_handoff(bundle: Path, args: argparse.Namespace) -> int:
 
 def cmd_list(bundle: Path, args: argparse.Namespace) -> int:
     require_bundle(bundle)
-    docs = [doc for doc in iter_docs(bundle) if doc.kind == "concept"]
+    all_docs = [doc for doc in iter_docs(bundle) if doc.kind == "concept" and not doc.error]
+    docs = all_docs
     if args.type:
         docs = [d for d in docs if d.field("type").lower() == args.type.lower()]
-    if args.status:
-        docs = [d for d in docs if d.field("status") == args.status]
+    if args.status and args.status != "stable":
+        docs = [d for d in docs if _status(d) == args.status]
     if args.tag:
         docs = [d for d in docs if args.tag in d.tags()]
     if args.under:
         prefix = bundle_path(bundle, args.under).relative_to(bundle).as_posix().rstrip("/") + "/"
         docs = [d for d in docs if prefix == "./" or d.rel.startswith(prefix)]
+    if args.status == "stable":
+        docs = _current_docs(bundle, docs, all_docs)
+    now = datetime.now(timezone.utc)
     rows = [
         {
             "path": display(bundle, d.rel),
             "type": d.field("type"),
-            "status": d.field("status"),
+            "status": _status(d),
             "title": d.title,
             "description": d.field("description"),
             "tags": d.tags(),
+            "trust_tier": trust_tier(d.meta or {}),
+            "freshness": freshness(d.meta or {}, now),
         }
         for d in docs
     ]
@@ -2290,7 +2504,9 @@ def cmd_show(bundle: Path, args: argparse.Namespace) -> int:
             raise OkfError(f"{label}: {doc.error}")
     payloads = [_show_payload(doc, label, args) for doc, label in targets]
     if args.json:
-        print(json.dumps(payloads[0] if len(payloads) == 1 else payloads, indent=2, ensure_ascii=False))
+        payload = payloads[0] if len(payloads) == 1 else payloads
+        _check_yaml_tree(payload)
+        print(json.dumps(_json_yaml(payload), indent=2, ensure_ascii=False, default=str))
         return 0
     for payload in payloads:
         if len(payloads) > 1:
@@ -2333,17 +2549,17 @@ def cmd_context(bundle: Path, args: argparse.Namespace) -> int:
         for name, description in _frontmatter_entries(directory):
             print(f"  {name}: {description[:140]}")
     print()
-    if not (bundle / "index.md").is_file():
+    if not bundle.is_dir():
         print(f"Knowledge: no bundle at {bundle.name}/ (run `okf.py init`)")
         return 0
     print("Knowledge (okf.py show PATH --section HEADING):")
     for doc in iter_docs(bundle):
-        if doc.kind == "concept":
+        if doc.kind == "concept" and not doc.error:
             print(f"  {display(bundle, doc.rel)}  [{doc.field('type') or '-'}/{doc.field('status') or '-'}]  {doc.title}")
     log_path = bundle / "log.md"
-    if log_path.is_file():
+    if _bundle_member(bundle, log_path) and log_path.is_file():
         days: list[tuple[str, list[str]]] = []
-        for line in read_text(log_path).split("\n"):
+        for line in load_doc(bundle, log_path).body.split("\n"):
             if line.startswith("## "):
                 days.append((line[3:].strip(), []))
             elif line.startswith("- ") and days:
@@ -2362,7 +2578,10 @@ def cmd_search(bundle: Path, args: argparse.Namespace) -> int:
     root = bundle_path(bundle, args.under) if args.under else bundle
     if not root.exists():
         raise OkfError(f"no such bundle path: {args.under}{_suggest(bundle, args.under)}")
-    paths = [root] if root.is_file() else sorted(p for p in root.rglob("*.md") if not _is_hidden(p, bundle))
+    paths = [root] if root.is_file() else sorted(
+        p for p in root.rglob("*.md") if _bundle_member(bundle, p) and p.is_file()
+    )
+    paths = [p for p in paths if _bundle_member(bundle, p)]
     if not args.include_log:
         paths = [p for p in paths if p == root or p.name != "log.md"]
     total = 0
@@ -2394,7 +2613,7 @@ def _parse_sources(bundle: Path, doc_path: Path, raw_sources: list[str]) -> list
             raise OkfError(f"empty --source value: {raw!r}")
         resource = given
         if not _SCHEME_RE.match(given) and not given.startswith("/"):
-            resource = Path(os.path.relpath(bundle.parent / given, doc_path.parent)).as_posix()
+            resource = quote(Path(os.path.relpath(bundle.parent / given, doc_path.parent)).as_posix())
         entry: dict[str, object] = {"id": _slug(given), "resource": resource}
         if sep and title.strip():
             entry["title"] = title.strip()
@@ -2458,8 +2677,8 @@ def cmd_set(bundle: Path, args: argparse.Namespace) -> int:
 def cmd_stamp(bundle: Path, args: argparse.Namespace) -> int:
     require_bundle(bundle)
     at = args.at or utc_now()
-    if not _TIMESTAMP_RE.match(at):
-        raise OkfError(f"--at must be an ISO-8601 timestamp like 2026-07-27T00:00:00Z, got {at!r}")
+    if _instant(at) is None:
+        raise OkfError(f"--at must be an RFC 3339 date or timestamp, got {at!r}")
     by = args.by
     if args.run:
         if args.field != "verified":
@@ -2474,7 +2693,19 @@ def cmd_stamp(bundle: Path, args: argparse.Namespace) -> int:
         if by.startswith("process:") and os.environ.get("OKF_STRICT_STAMP") == "1":
             raise OkfError(f"OKF_STRICT_STAMP=1: use `stamp verified PATH... --run CMD...` instead of --by {by!r}")
         print("okf: warning: `stamp verified --by` is deprecated for process and agent actors; use `--run CMD...`", file=sys.stderr)
-    written = [_edit_frontmatter(bundle, raw, {args.field: {"by": by, "at": at}}) for raw in args.paths]
+    written = []
+    event = {"by": by, "at": at}
+    for raw in args.paths:
+        doc = existing_doc(bundle, raw)
+        previous = (doc.meta or {}).get(args.field)
+        if args.field == "verified":
+            events = _items(previous)
+            if event in events:
+                continue
+            value = events + [event] if events else event
+        else:
+            value = {**previous, **event} if isinstance(previous, dict) else event
+        written.append(_edit_frontmatter(bundle, raw, {args.field: value}))
     _print_written(bundle, written)
     return 0
 
@@ -2533,7 +2764,7 @@ def cmd_reindex(bundle: Path, args: argparse.Namespace) -> int:
 
 
 def cmd_validate(bundle: Path, args: argparse.Namespace) -> int:
-    issues = validate(bundle)
+    issues = validate(bundle, governance=args.governance)
     errors = sum(issue.level == "error" for issue in issues)
     warnings = len(issues) - errors
     if args.json:
@@ -2548,7 +2779,7 @@ def cmd_validate(bundle: Path, args: argparse.Namespace) -> int:
 def cmd_records(bundle: Path, args: argparse.Namespace) -> int:
     require_bundle(bundle)
     failed = []
-    errors = [issue for issue in validate(bundle) if issue.level == "error"]
+    errors = [issue for issue in validate(bundle, governance=True) if issue.level == "error"]
     for issue in errors:
         print(issue.render())
     print(f"validate: {'FAIL' if errors else 'OK'} ({len(errors)} errors)")
@@ -2622,14 +2853,14 @@ def build_parser() -> argparse.ArgumentParser:
             "(knowledge/capabilities/x.md). Bundle: --bundle, $OKF_BUNDLE, or <repo>/knowledge.\n"
             "\n"
             "Frontmatter rules enforced by `validate`:\n"
-            "  errors:   concept docs need frontmatter with a non-empty `type`; index.md/log.md\n"
-            "            take none (root index.md: only okf_version); log headings are\n"
-            "            `## YYYY-MM-DD`, newest first, no duplicates; links must resolve\n"
+            "  errors:   malformed YAML mappings, frontmatter on log.md or a non-root index.md,\n"
+            "            and invalid or unordered log dates\n"
             f"  warnings: missing recommended fields ({', '.join(RECOMMENDED_FIELDS)});\n"
             f"            status not in {{{', '.join(sorted(STATUS_VALUES))}}};\n"
             f"            evidence not in {{{', '.join(sorted(EVIDENCE_VALUES))}}};\n"
             "            evidence validated-runtime without a non-scan `verified.by`;\n"
-            "            sources[].resource not found; stale index.md (run `reindex`)\n"
+            "            broken links, missing sources and stale indexes (run `reindex`)\n"
+            "  records:  also applies adopter link, index and whitespace checks\n"
             f"Work queue ({QUEUE_DOC}) errors: duplicate task IDs; State not in\n"
             f"  {{{', '.join(TASK_STATES)}}};\n"
             "  unknown Depends/Parent IDs (archived IDs count); dependency cycles; non-integer\n"
@@ -2739,6 +2970,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(handler=cmd_reindex)
 
     p = sub.add_parser("validate", help="check OKF structure, frontmatter, links, evidence; exit 1 on errors")
+    p.add_argument("--governance", action="store_true", help="also check AGENTIC adopter rules")
     p.add_argument("--strict", action="store_true", help="treat warnings as failures")
     p.add_argument("--json", action="store_true")
     p.set_defaults(handler=cmd_validate)

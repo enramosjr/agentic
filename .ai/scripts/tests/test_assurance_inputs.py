@@ -89,6 +89,7 @@ class Fixture(unittest.TestCase):
         scripts.mkdir(parents=True)
         for source in SCRIPTS.glob('*.py'):
             shutil.copy2(source, scripts / source.name)
+        shutil.copytree(SCRIPTS / "_vendor", scripts / "_vendor", ignore=shutil.ignore_patterns("__pycache__"))
         (scripts / 'tests').mkdir()
         for name in ('test_run_tests.py', 'disk_tmp.py'):
             shutil.copy2(SCRIPTS / 'tests' / name, scripts / 'tests' / name)
@@ -1085,7 +1086,7 @@ REPORT_IMPORTS = ['.ai/scripts/' + name + '.py' for name in
                   ('scratch', 'lifecycle', 'review_guard', 'ledger', 'brownfield', 'okf',
                    'learning', 'scan', 'project_context', 'assurance', 'process_runtime', 'pr_hook')]
 REPORT_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -1693,7 +1694,7 @@ class InstallerDocExportTests(InstallerDocFixture):  # R3
 # These inspected setup files are unchanged from the shared eager/called path;
 # keep independent pins rather than deriving expectations from current bytes.
 INSTALLER_DOC_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -2152,7 +2153,7 @@ class ValidationPolicyExportTests(ValidationPolicyFixture):  # R3
 
 # Fixed expectations for the independently inspected shared eager/called setup.
 VALIDATION_POLICY_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -2614,7 +2615,7 @@ class AuditDocExportTests(AuditDocFixture):  # R3
 
 # Independently reviewed shared initialization and called-body boundary.
 AUDIT_DOC_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -3089,7 +3090,7 @@ class AnalysisConvergenceDocExportTests(AnalysisConvergenceDocFixture):  # R3
 
 # Shared setup/called bodies independently reviewed for the exact 5h method.
 ANALYSIS_CONVERGENCE_DOC_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -3583,7 +3584,7 @@ class StageDocExportTests(StageDocFixture):  # R3
 
 # Shared setup/called bodies independently reviewed for the exact 5i method.
 STAGE_DOC_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -4118,7 +4119,7 @@ class TierDocExportTests(TierDocFixture):  # R3
 
 # Shared setup/called bodies independently reviewed for the exact 5j method.
 TIER_DOC_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -4649,7 +4650,7 @@ ASSURANCE_DOC_SECTION = r'(?s)## Assurance status\n(.*?)(?=\n## )'
 ASSURANCE_DOC_ROW = r'(?m)^\| Assurance \| `assure'
 # Reviewed eager setup and called bodies for this selection, not reached producer bodies.
 ASSURANCE_DOC_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -5166,7 +5167,7 @@ class AgentsBudgetExportTests(AgentsBudgetFixture):  # R3
 
 
 AGENTS_BUDGET_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -5651,7 +5652,7 @@ class SemanticLensExportTests(SemanticLensFixture):  # R3
 
 
 SEMANTIC_LENS_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',
@@ -6259,7 +6260,7 @@ class SkillFrontmatterExportTests(SkillFrontmatterFixture):  # R3
 
 
 SKILL_FRONTMATTER_SETUP_PINS = {
-    '.ai/scripts/tests/test_lifecycle_conformance.py': 'f12343b5d4c5124d9c8737511edd760ade76552ccdf0530f53bb3e55e3f92441',
+    '.ai/scripts/tests/test_lifecycle_conformance.py': 'e687a4c179ef781aa704f094dd69a427cf37450b54af20ef702b2254e7f16edc',
     '.ai/scripts/tests/disk_tmp.py': '1772814b47ecdf11f4c9f1b33bd4e0965159218475daf5f63033ea25d222a0b2',
     '.ai/scripts/scratch.py': '10756f5420dc083992d9b413771f6a18a272e2258dc8003b86777e15faa922b0',
 '.ai/scripts/lifecycle.py': 'c309e7433c21c0d365d75f7e7c5652cc6b5e0a48a1ca1ad73d3014f13d146cd2',

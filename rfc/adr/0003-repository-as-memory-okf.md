@@ -1,4 +1,4 @@
-# ADR 0003: The repository is the memory: an OKF v0.2 knowledge bundle
+# ADR 0003: The repository is the memory: an OKF knowledge bundle
 
 - **Status:** Proposed (retroactive record of implemented behavior; pending maintainer acceptance)
 - **Recorded:** 2026-11-27
@@ -14,9 +14,13 @@ chat are lost, and every new session pays to rediscover them. Ad-hoc files
 ## Decision
 
 Adopter projects keep a single knowledge bundle in `knowledge/` using the public
-Open Knowledge Format v0.2 layout and frontmatter rules. The bundle is the
+Open Knowledge Format v0.3 layout and frontmatter rules. The bundle is the
 canonical home for capabilities, specifications, architecture, ADRs, playbooks,
 history, the work queue and the recovery checkpoint.
+
+Installation preserves the version of existing bundles. The reader supports
+legacy path resolution, and the adopter records gate continues to enforce
+project rules for links and generated indexes.
 
 - All bundle operations go through `okf.py`: `context`, `show`, `search`,
   `affected`, `new`, `set`, `stamp`, `log`, `validate`, `records`,

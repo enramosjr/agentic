@@ -20,7 +20,7 @@ and enforces it with harness hooks that refuse source edits, commits and pull
 requests until the required stages are recorded and their artifacts pass
 mechanical validation. Claims of completion must be backed by fingerprinted
 evidence from checks that can fail. A project knowledge bundle in the Open
-Knowledge Format (OKF v0.2) serves as the persistent memory that each new agent
+Knowledge Format (OKF v0.3) serves as the persistent memory that each new agent
 session starts from. The same rules drive Claude Code, Codex and Cursor through
 thin adapters. The framework extends to unattended multi-session milestones
 through a supervised driver with circuit breakers. A separately administered
@@ -142,7 +142,7 @@ AGENTIC aims to:
   artifact is validated mechanically before it is recorded, and (c) acceptance
   criteria are executable commands whose results go into a fingerprinted ledger
   and stay checked over time (§8).
-- **Open Knowledge Format (OKF).** AGENTIC adopts the public OKF v0.2 bundle
+- **Open Knowledge Format (OKF).** AGENTIC adopts the public OKF v0.3 bundle
   layout and frontmatter rules for project knowledge (§9).
 - **Architecture Decision Records.** AGENTIC asks adopters to keep an ADR
   register inside the bundle (§12.6). This RFC's own decisions are recorded the
@@ -196,7 +196,7 @@ they appear in all capitals.
 | **Obligation** | A requirement's declared `Verify:` command and `Inputs:` scope (§8). |
 | **Audit record** | The committed per-task JSON file `knowledge/history/lifecycle/<task>.json` (§5.5). |
 | **Scratch** | Untracked, disk-backed state under the Git common directory (`okf-scratch/`). |
-| **Bundle** | The OKF v0.2 knowledge directory `knowledge/` (§9). |
+| **Bundle** | The OKF knowledge directory `knowledge/` (§9). |
 | **Run / session / batch** | Autonomous execution units: a run is a series of fresh-context sessions, and each session advances one bounded batch (§12). |
 | **Milestone** | The unit of pull-request scope in autonomous execution (§12.7). |
 | **Authority** | The independently administered repository and jobs that publish the trusted merge check (§13). |
@@ -218,7 +218,7 @@ they appear in all capitals.
  │  .claude/settings.json · .codex/hooks.json · .cursor/hooks.json        │
  │  .claude/agents/* · .codex/agents/*.toml · .agents/skills/*            │
  ├────────────────────────────────────────────────────────────────────────┤
- │ Tooling (.ai/scripts, Python 3.9+ standard library)                    │
+ │ Tooling (.ai/scripts, Python 3.9+, offline)                    │
  │  lifecycle.py  okf.py  repo.py  shell_guard.py  review_*.py            │
  │  ledger.py assurance*.py brownfield.py artifacts.py completion.py      │
  │  autonomy_*.py wait_check.py pr_sync.py install.py process_runtime.py  │
@@ -717,11 +717,11 @@ the check and its inputs determine what was verified.
 
 ### 9.1 Layout
 
-Adopters keep `knowledge/` in the OKF v0.2 layout (`okf.py init`):
+Adopters keep `knowledge/` in the OKF v0.3 layout (`okf.py init`):
 
 | Path | Purpose |
 |------|---------|
-| `index.md` | Root index. Frontmatter is only `okf_version: "0.2"`. |
+| `index.md` | Root index. New bundles declare `okf_version: "0.3"` and may include bundle metadata. |
 | `log.md` | Dated (`## YYYY-MM-DD`), newest-first log. Every bundle update appends to it. |
 | `project/` | Architecture, boundaries, rules, the ADR register, queue and status |
 | `capabilities/` | Shipped, user-visible behavior (living requirements) |
@@ -1050,8 +1050,8 @@ build (§18).
 
 [ADR 0005](adr/0005-project-local-stdlib-kit.md) governs distribution:
 
-- **Requirements.** Python 3.9+ and Git. The scripts use only the standard
-  library. Optional cryptography and cloud SDKs are needed only by
+- **Requirements.** Python 3.9+ and Git. The kit includes its pure-Python
+  YAML parser and runs offline. Optional cryptography and cloud SDKs are needed only by
   `deploy/authority/`.
 - **Command.** `python3 /path/to/agentic/.ai/scripts/install.py TARGET`, run
   from a separate source checkout, either creates or updates a project.
@@ -1179,7 +1179,7 @@ A repository conforms to **AGENTIC-Adopter** when:
 1. `AGENTS.md` contains an unmodified managed governance block from a released
    kit, and `install.py --check` reports `up to date` or only adopter-owned
    differences.
-2. A valid OKF v0.2 bundle exists, and `okf.py records` exits 0 on the default
+2. A valid OKF bundle exists, and `okf.py records` exits 0 on the default
    branch.
 3. Every committed task above L0 has an audit record that passes
    `lifecycle.py audit`.
@@ -1268,7 +1268,7 @@ matrix, and sixteen authority-backend shards, and requires all of them to pass.
 - [RFC 8174] Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key
   Words", BCP 14, RFC 8174, May 2017.
 - [OKF] Open Knowledge Format SPEC, v0.2,
-  <https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md>.
+  <https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md>.
 - [AGENTS] [`AGENTS.md`](../AGENTS.md) and the documents it declares binding
   (§1.5).
 
@@ -1357,9 +1357,9 @@ stages, unchanged protected files and commit counts.
 |-----|-------|
 | [0001](adr/0001-enforce-lifecycle-with-hooks.md) | Enforce the lifecycle with harness hooks, not instructions |
 | [0002](adr/0002-one-lifecycle-four-tiers.md) | One lifecycle, right-sized by four tiers |
-| [0003](adr/0003-repository-as-memory-okf.md) | The repository is the memory: an OKF v0.2 knowledge bundle |
+| [0003](adr/0003-repository-as-memory-okf.md) | The repository is the memory: an OKF knowledge bundle |
 | [0004](adr/0004-vendor-neutral-governance-source.md) | One vendor-neutral governance source with thin harness adapters |
-| [0005](adr/0005-project-local-stdlib-kit.md) | A project-local, standard-library-only kit installed by copy and merge |
+| [0005](adr/0005-project-local-stdlib-kit.md) | A project-local, offline kit installed by copy and merge |
 | [0006](adr/0006-fingerprinted-evidence-ledger.md) | A fingerprinted evidence ledger with conservative reuse |
 | [0007](adr/0007-living-requirements-assurance.md) | Living requirements with mechanical assurance; judgment is never evidence |
 | [0008](adr/0008-approvals-are-recorded-claims.md) | Approvals are recorded claims; authentication belongs to a separate boundary |

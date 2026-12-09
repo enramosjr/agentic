@@ -127,6 +127,8 @@ def build(session: Session, prepare: Optional[Callable[[Path], None]] = None) ->
     (repo / ".ai/scripts").mkdir(parents=True)
     for source in HERE.glob("*.py"):
         shutil.copy2(source, repo / ".ai/scripts" / source.name)
+    shutil.copytree(HERE / "_vendor", repo / ".ai/scripts/_vendor",
+                    ignore=shutil.ignore_patterns("__pycache__"))
     session.git("init", "-q")
     session.tool("okf.py", "init")
     session.write("knowledge/project/sync-ignore", "*\n")

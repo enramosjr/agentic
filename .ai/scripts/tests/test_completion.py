@@ -114,13 +114,17 @@ class CompletionTests(LifecycleCase):
         doc, okf = self.prepare_adopter()
         command = lifecycle.load(self.repo)['ledger'][-1]['argv']
         okf('stamp', 'verified', 'capabilities/greeting.md', '--run', *command)
+        okf('stamp', 'verified', 'capabilities/greeting.md', '--by', 'human:fixture')
         okf('set', 'capabilities/greeting.md', 'evidence=validated-runtime')
         code, data = self.finish('--apply', '--bind', 'knowledge/capabilities/greeting.md=greeting')
         self.assertEqual(code, 0, data)
         result = subprocess.run([sys.executable, str(self.repo / '.ai/scripts/okf.py'),
                                  'show', 'capabilities/greeting.md', '--meta', '--json'],
                                 cwd=self.repo, capture_output=True, text=True, check=True)
-        tokens = shlex.split(json.loads(result.stdout)['meta']['verified']['by'].removeprefix('process:'))
+        history = json.loads(result.stdout)['meta']['verified']
+        self.assertEqual(len(history), 3)
+        self.assertEqual(history[1]['by'], 'human:fixture')
+        tokens = shlex.split(history[-1]['by'].removeprefix('process:'))
         self.assertEqual(shlex.split(tokens[tokens.index('reuse') + 1]), command)
 
     def test_direct_runtime_command_can_have_a_reuse_argument(self):
@@ -130,6 +134,19 @@ class CompletionTests(LifecycleCase):
         okf('stamp', 'verified', 'capabilities/greeting.md', '--run', *command)
         okf('set', 'capabilities/greeting.md', 'evidence=validated-runtime')
         code, data = self.finish('--apply', '--bind', 'knowledge/capabilities/greeting.md=greeting')
+        self.assertEqual(code, 0, data)
+
+    def test_completion_accepts_a_changed_in_bundle_source(self):
+        _, okf = self.prepare_adopter()
+        self.git('restore', 'app.py')
+        source = 'knowledge/references/greeting text.txt'
+        target = self.repo / source
+        target.parent.mkdir()
+        target.write_text('hello\n')
+        okf('set', 'capabilities/greeting.md', 'sources={resource: /references/greeting%20text.txt}')
+        self.ok('run', 'asset', '--inputs', source, '--', sys.executable, '-c',
+                'import pathlib,sys; assert pathlib.Path(sys.argv[1]).read_text().strip() == "hello"', source)
+        code, data = self.finish('--apply', '--bind', 'knowledge/capabilities/greeting.md=asset')
         self.assertEqual(code, 0, data)
 
     def test_framework_completion_refuses_without_creating_artifacts(self):

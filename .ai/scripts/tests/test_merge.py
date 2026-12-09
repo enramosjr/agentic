@@ -41,6 +41,7 @@ class MergeDriverTests(unittest.TestCase):
         scripts = self.repo / ".ai" / "scripts"
         scripts.mkdir(parents=True)
         shutil.copy(SCRIPTS / "okf.py", scripts / "okf.py")
+        shutil.copytree(SCRIPTS / "_vendor", scripts / "_vendor", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(SCRIPTS / "learning.py", scripts / "learning.py")
         for name in ('review_guard.py', 'scratch.py', 'ledger.py', 'process_runtime.py', 'framework_policy.py', 'project_context.py'):
             shutil.copy(SCRIPTS / name, scripts / name)

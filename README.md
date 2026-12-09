@@ -205,7 +205,7 @@ Read the [autonomous execution protocol](.ai/autonomous-execution.md), especiall
 | `autonomy_driver.py` and friends | Supervised multi-session execution and out-of-session validation |
 | `lifecycle_eval.py` | Scenario evals (L0 to L3) you can run against a real agent |
 
-**Knowledge.** The installer creates the adopter project's empty OKF v0.2 `knowledge/` bundle, keeping existing knowledge when present. The framework source declares its identity in `.agentic.json`, keeps its own documentation outside `knowledge/`, and stores lifecycle receipts in Git scratch. Its source marker and evaluation documents are not installed into adopter projects.
+**Knowledge.** The installer creates new adopter bundles as OKF v0.3 and preserves existing knowledge and its declared format version. The kit ships its YAML parser for offline use. The framework source declares its identity in `.agentic.json` and keeps its own documentation outside `knowledge/`. Its source marker and evaluation documents are not installed into adopter projects.
 
 ## Philosophy
 

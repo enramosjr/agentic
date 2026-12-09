@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import shlex
@@ -60,11 +61,10 @@ class FrontmatterTests(unittest.TestCase):
         with self.assertRaises(okf.FrontmatterError):
             okf.parse_frontmatter("sources:\n - id: x\n resource: y\n")
 
-    def test_rejects_duplicate_keys_and_block_scalars(self) -> None:
+    def test_rejects_duplicate_keys_and_accepts_block_scalars(self) -> None:
         with self.assertRaises(okf.FrontmatterError):
             okf.parse_frontmatter("type: a\ntype: b\n")
-        with self.assertRaises(okf.FrontmatterError):
-            okf.parse_frontmatter("description: |\n  text\n")
+        self.assertEqual(okf.parse_frontmatter("description: |\n  text\n"), {"description": "text\n"})
 
     def test_dump_round_trips_and_is_real_yaml(self) -> None:
         meta = okf.parse_frontmatter(SPEC_EXAMPLE)
@@ -84,6 +84,40 @@ class FrontmatterTests(unittest.TestCase):
         self.assertIn("status: deprecated\n", updated)
         self.assertIn("resource: src/file.go # trailing comment\n", updated)
         self.assertTrue(updated.endswith("owner: team-a\n---\n\n# Body\n"))
+
+    def test_yaml_12_core_resolution_and_nested_extension_edits(self) -> None:
+        original = ('---\ntype: 0b10\n<<: literal\nx-scalar: 1_000\n'
+                    'generated: {by: team:previous, x-review: {scope: narrow}}\n---\n')
+        updated = okf.update_frontmatter(original, {"generated": {"by": "team:next"}})
+        meta = okf.parse_frontmatter(okf.split_frontmatter(updated)[0])
+        self.assertEqual(meta["type"], "0b10")
+        self.assertEqual(meta["<<"], "literal")
+        self.assertEqual(meta["x-scalar"], "1_000")
+        self.assertEqual(meta["generated"], {"by": "team:next", "x-review": {"scope": "narrow"}})
+        self.assertEqual(okf.parse_frontmatter("type: " + okf.dump_scalar("0x10")), {"type": "0x10"})
+
+    def test_native_timestamp_and_index_merge_order(self) -> None:
+        meta = okf.parse_frontmatter("stale_after: !!timestamp 2026-01-01T00:00:00Z\n")
+        now = okf._instant("2026-01-01")
+        self.assertEqual(okf.freshness(meta, now), "stale")
+        rows = ["- [A](a.md)", "- [Å](%C3%85.md)"]
+        self.assertEqual(sorted(reversed(rows), key=okf._index_order), rows)
+
+    def test_distinct_typed_mapping_keys_survive_flow_edit(self) -> None:
+        original = '---\n{type: Demo, x-keys: {true: bool, 1: int, 1.0: float, "1": text}}\n---\n'
+        updated = okf.update_frontmatter(original, {"type": "Updated"})
+        meta = okf.parse_frontmatter(okf.split_frontmatter(updated)[0])
+        self.assertEqual(meta["type"], "Updated")
+        self.assertEqual(list(meta["x-keys"].values()), ["bool", "int", "float", "text"])
+        with self.assertRaises(okf.FrontmatterError):
+            okf.parse_frontmatter("x-keys: {1: first, 0x1: duplicate}")
+        keyed = okf.parse_frontmatter("x-keys: {[true]: bool, [1]: int}")
+        self.assertEqual(list(keyed["x-keys"].values()), ["bool", "int"])
+
+    def test_flow_edit_refuses_recursive_alias_without_rewriting(self) -> None:
+        original = "---\n{type: Demo, x-cycle: &cycle [*cycle]}\n---\n"
+        with self.assertRaisesRegex(okf.FrontmatterError, "recursive YAML alias"):
+            okf.update_frontmatter(original, {"title": "New"})
 
 
 class BundleTestCase(unittest.TestCase):
@@ -122,7 +156,7 @@ class BundleTestCase(unittest.TestCase):
 class InitAndValidateTests(BundleTestCase):
     def test_init_produces_valid_bundle_and_is_idempotent(self) -> None:
         root = (self.bundle / "index.md").read_text()
-        self.assertTrue(root.startswith('---\nokf_version: "0.2"\n---\n'))
+        self.assertTrue(root.startswith('---\nokf_version: "0.3"\n---\n'))
         for section in okf.STANDARD_SECTIONS:
             self.assertTrue((self.bundle / section / "index.md").is_file())
         self.assertIn(f"## {date.today().isoformat()}", (self.bundle / "log.md").read_text())
@@ -139,6 +173,25 @@ class InitAndValidateTests(BundleTestCase):
         code, out, _ = self.run_cli("validate", "--strict")
         self.assertEqual(code, 0, out)
 
+    def test_portable_bundle_metadata_and_plain_markdown(self) -> None:
+        header = ('---\nokf_version: "0.3"\ntitle: "<!-- okf:index:begin --> title <!-- okf:index:end -->"\n'
+                  'license: MIT\nx-demo: {nested: [true, 0x10]}\n---\n')
+        self.write("index.md", header + "# Demo\n")
+        self.write("README.md", "# Help\n")
+        self.write("concepts/example.md", "---\ntype: New Kind\n---\n[missing](missing.md)\n")
+        self.run_ok("reindex")
+        self.assertTrue((self.bundle / "index.md").read_text().startswith(header))
+        self.assertNotIn("README.md", self.run_ok("list"))
+        self.assertIn("OK: 0 errors", self.run_ok("validate"))
+
+    def test_portable_validation_ignores_adopter_specific_records(self) -> None:
+        (self.bundle / "index.md").unlink()
+        self.write("project/rules.md", "---\ntype: Notes\n---\nGeneral rules.\n")
+        self.write("project/work-queue.md", "---\ntype: Board\n---\n### work — Revisit\n- State: Waiting\n")
+        self.assertIn("OK: 0 errors", self.run_ok("validate"))
+        self.assertIn("project/rules.md", self.run_ok("list"))
+        self.assertEqual(self.run_cli("validate", "--governance")[0], 1)
+
     def test_validate_reports_structural_errors(self) -> None:
         self.write("capabilities/index.md", "---\ntype: x\n---\n# Caps\n")
         self.write("concepts/no-type.md", "---\ntitle: T\n---\nSee [missing](nope.md) and `[code](x.md)`.\n")
@@ -147,8 +200,8 @@ class InitAndValidateTests(BundleTestCase):
         code, out, _ = self.run_cli("validate")
         self.assertEqual(code, 1)
         self.assertIn("ERROR knowledge/capabilities/index.md: index.md must not have frontmatter", out)
-        self.assertIn("ERROR knowledge/concepts/no-type.md: frontmatter requires a non-empty 'type'", out)
-        self.assertIn("ERROR knowledge/concepts/no-type.md:4: broken link: nope.md", out)
+        self.assertIn("WARNING knowledge/concepts/no-type.md: skipped Markdown", out)
+        self.assertIn("WARNING knowledge/concepts/no-type.md:4: broken link: nope.md", out)
         self.assertNotIn("x.md", out.replace("index.md", ""))
         self.assertIn("ERROR knowledge/concepts/bad.md: unterminated frontmatter", out)
         self.assertIn("log dates must be newest-first", out)
@@ -170,15 +223,51 @@ class InitAndValidateTests(BundleTestCase):
             "See [build](/capabilities/build.md) and [gone](/capabilities/gone.md).\n",
         )
         code, out, _ = self.run_cli("validate")
-        self.assertEqual(code, 1)
-        self.assertIn("ERROR knowledge/concepts/linked.md:11: broken link: /capabilities/gone.md", out)
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING knowledge/concepts/linked.md:11: broken link: /capabilities/gone.md", out)
         self.assertNotIn("broken link: /capabilities/build.md", out)
         self.assertNotIn("source resource not found", out)
         self.assertNotIn("'verified' should be", out)
         self.assertNotIn("needs verification", out)
 
+    def test_current_replacement_and_verification_history(self) -> None:
+        self.write("concepts/old.md", "---\ntype: Tip\nstatus: deprecated\nsuperseded_by: new%20tip.md\n---\n")
+        target = self.write("concepts/new tip.md", '---\ntype: Tip\ntags: "ops,admin"\n'
+                            'generated: {by: agent/test, at: 2026-01-02}\n'
+                            'verified: {by: "human:ada", at: 2026-01-01, x-test: {kind: review}}\n'
+                            'stale_after: 2099-01-01T00:00:00+00:99\n---\n')
+        self.run_ok("stamp", "verified", "concepts/new tip.md", "--by", "test/tool", "--at", "2026-01-02")
+        rows = json.loads(self.run_ok("list", "--status", "stable", "--tag", "ops,admin", "--json"))
+        self.assertEqual([row["path"] for row in rows], ["knowledge/concepts/new tip.md"])
+        self.assertEqual(rows[0]["trust_tier"], "machine-confirmed")
+        self.assertEqual(rows[0]["freshness"], "malformed")
+        history = okf.load_doc(self.bundle, target).meta["verified"]
+        self.assertEqual(history[0]["x-test"], {"kind": "review"})
+        self.assertEqual(len(history), 2)
+        self.assertEqual(okf._current_docs(self.bundle, [okf.load_doc(self.bundle, self.bundle / "concepts/old.md")],
+                         okf.iter_docs(self.bundle))[0].path, target)
+
+    def test_legacy_fields_and_outside_symlinks(self) -> None:
+        target = self.write("root asset.md", "---\ntype: Tip\n---\n")
+        doc = self.write("concepts/local.md", "---\ntype: Tip\n---\n")
+        secret = self.repo / "outside.md"
+        secret.write_text("---\ntype: Tip\n---\nprivate material\n")
+        (self.bundle / "concepts/escape.md").symlink_to(secret)
+        self.assertIsNone(okf.resolve_spec_path(self.bundle, doc, "escape.md"))
+        self.assertEqual(okf.resolve_spec_path(self.bundle, doc, "root%20asset.md"), doc.parent / "root asset.md")
+        self.assertEqual(okf.resolve_spec_path(self.bundle, doc, "root%20asset.md", legacy_field=True), target)
+        self.assertNotIn("escape.md", self.run_ok("list"))
+        self.assertEqual(self.run_ok("search", "private material"), "")
+
 
 class ReadTests(BundleTestCase):
+    def test_show_json_keeps_typed_and_literal_keys(self) -> None:
+        self.write("concepts/typed.md", '---\ntype: Demo\nx-keys: {true: bool, 1: int, "!!int 1": text}\nx-nan: .nan\n---\n')
+        output = self.run_ok("show", "concepts/typed.md", "--meta", "--json")
+        result = json.loads(output)
+        self.assertEqual(result["meta"]["x-keys"], {"!!bool true": "bool", "!!!int 1": "int", "!!int 1": "text"})
+        self.assertEqual(result["meta"]["x-nan"], ".nan")
+
     def setUp(self) -> None:
         super().setUp()
         self.write(
@@ -363,6 +452,7 @@ class RecordsTests(BundleTestCase):
 
     def test_each_failure_is_named_and_fails_closed(self) -> None:
         self.write("concepts/no-type.md", "---\ntitle: T\n---\n")
+        self.write("concepts/indexed.md", "---\ntype: Concept\n---\n")
         self.write("log.md", (self.bundle / "log.md").read_text() + "trailing space \n")
         code, out, _ = self.run_cli("records")
         self.assertEqual(code, 1)
@@ -414,8 +504,9 @@ class StampRunTests(BundleTestCase):
         code, out, err = self.run_cli("stamp", "verified", self.DOC, "--by", "human:me", "--run", sys.executable, '-c', 'pass')
         self.assertEqual(code, 0, out + err)
         self.assertIn("ignored", err)
-        verifier = okf.parse_frontmatter(self.verified_line())['verified']['by']
-        self.assertEqual(shlex.split(verifier.removeprefix('process:')), [sys.executable, '-c', 'pass'])
+        history = okf.load_doc(self.bundle, self.bundle / self.DOC).meta['verified']
+        self.assertEqual(len(history), 2)
+        self.assertEqual(shlex.split(history[-1]['by'].removeprefix('process:')), [sys.executable, '-c', 'pass'])
         self.assertEqual(self.run_cli("stamp", "verified", self.DOC)[0], 1)  # Neither --by nor --run.
 
     def test_by_verified_warns_for_process_and_agent_not_human(self) -> None:
@@ -423,7 +514,8 @@ class StampRunTests(BundleTestCase):
             code, out, err = self.run_cli("stamp", "verified", self.DOC, "--by", actor)
             self.assertEqual(code, 0, err)
             self.assertEqual("--run" in err, warns, (actor, err))
-            self.assertIn(actor, self.verified_line())
+            events = okf.load_doc(self.bundle, self.bundle / self.DOC).meta['verified']
+            self.assertEqual((events[-1] if isinstance(events, list) else events)["by"], actor)
         code, out, err = self.run_cli("stamp", "generated", self.DOC, "--by", "process:make test")
         self.assertEqual((code, err), (0, ""))
 
