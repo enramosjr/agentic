@@ -107,6 +107,7 @@ def report(root, state, tests):
 def apply_bindings(root, state, bindings):
     """Validate the whole request first; never choose a check or rewrite body prose."""
     import lifecycle
+    import okf as okf_format
     prepared = []
     if bindings and project_context.kind(root) == 'framework':
         raise ValueError('framework completion does not write adopter knowledge')
@@ -127,7 +128,9 @@ def apply_bindings(root, state, bindings):
             raise ValueError(result.stderr.strip())
         meta = json.loads(result.stdout)['meta']
         if meta.get('evidence') == 'validated-runtime':
-            prior = meta.get('verified', {}).get('by', '')
+            events = [(at, position, actor) for position, (actor, at) in
+                      enumerate(okf_format.verification_events(meta)) if actor.startswith('process:')]
+            prior = max(events)[2] if events else ''
             tokens = shlex.split(prior.removeprefix('process:'))
             original = tokens
             if (tokens != entry['argv'] and len(tokens) == 4 and tokens[2] == 'reuse'
@@ -137,17 +140,8 @@ def apply_bindings(root, state, bindings):
             if not prior.startswith('process:') or not same:
                 raise ValueError(f'{doc}: runtime claims need their original check binding; not refreshed')
         changed = lifecycle.changed_names(root)
-        sources = []
-        for source in meta.get('sources', []):
-            if not isinstance(source, dict):
-                raise ValueError(f'{doc}: invalid source metadata')
-            resource = source.get('resource', '')
-            if '://' in resource:
-                continue
-            target = (path.parent / resource).resolve()
-            if target.is_relative_to(root):
-                name = target.relative_to(root).as_posix()
-                sources.extend(p for p in changed if p == name or p.startswith(name + '/'))
+        mappings, _ = okf_format.affected(root / 'knowledge', changed, include_bundle=True)
+        sources = mappings.get(doc, [])
         covered = set(ledger.input_paths(root, entry['inputs']))
         if not sources or not set(sources) <= covered:
             raise ValueError(f'{doc}: evidence does not cover its changed mapped sources')

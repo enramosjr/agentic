@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bootstrap or check AGENTIC inside an existing or new project folder. Python 3.9+, Git, stdlib only."""
+"""Bootstrap or check AGENTIC inside an existing or new project folder. Python 3.9+ and Git."""
 from __future__ import annotations
 
 import argparse

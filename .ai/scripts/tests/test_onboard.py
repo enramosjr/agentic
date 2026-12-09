@@ -23,6 +23,7 @@ class OnboardE2ETests(unittest.TestCase):
         scripts = self.root / '.ai/scripts'
         scripts.mkdir(parents=True)
         shutil.copy2(SCRIPTS / 'okf.py', scripts / 'okf.py')
+        shutil.copytree(SCRIPTS / "_vendor", scripts / "_vendor", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(SCRIPTS / 'learning.py', scripts / 'learning.py')
         for name in ('review_guard.py', 'scratch.py', 'ledger.py', 'process_runtime.py', 'framework_policy.py', 'project_context.py'):
             shutil.copy2(SCRIPTS / name, scripts / name)

@@ -39,6 +39,7 @@ class Case(unittest.TestCase):
         self.scripts.mkdir(parents=True)
         for source in SCRIPTS.glob('*.py'):
             shutil.copy2(source, self.scripts / source.name)
+        shutil.copytree(SCRIPTS / "_vendor", self.scripts / "_vendor", ignore=shutil.ignore_patterns("__pycache__"))
         self.env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
         self.env.pop('_AGENTIC_LIFECYCLE_RUN_ROOTS', None)
         self.git('init', '-q')
