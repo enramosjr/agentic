@@ -25,7 +25,7 @@ class LearningLoopTests(LifecycleCase):
         result = self.command('okf.py', 'init')
         self.assertEqual(result.returncode, 0, result.stderr)
         (self.repo / 'knowledge/project/sync-ignore').write_text(
-            '*.py\n*.md\n.ai/scripts/codex_hook.ps1\n.ai/scripts/posix_hook.sh\n')
+            '*.py\n*.md\n.ai/scripts/codex_hook.ps1\n.ai/scripts/posix_hook.sh\n.ai/scripts/_vendor/\n')
 
     def command(self, script, *args, input=None, env=None):
         return subprocess.run([sys.executable, str(self.repo / '.ai/scripts' / script), *args],
@@ -157,7 +157,7 @@ class LearningLoopTests(LifecycleCase):
                         dict(valid, rules=[dict(rule, at='yesterday')]),
                         dict(valid, rules=[dict(rule, sha256='0'*64)])):
             self.rewrite_rules(damaged)
-            self.assertNotEqual(self.command('okf.py', 'validate').returncode, 0)
+            self.assertNotEqual(self.command('okf.py', 'validate', '--governance').returncode, 0)
         self.rewrite_rules(valid)
 
     def promote(self, ref=None):
@@ -180,7 +180,7 @@ class LearningLoopTests(LifecycleCase):
             self.fails(*args, message='human:')
             self.assertFalse((self.repo / 'knowledge/project/rules.md').exists())
         self.promote(ref)
-        self.assertEqual(self.command('okf.py', 'validate').returncode, 0)
+        self.assertEqual(self.command('okf.py', 'validate', '--governance').returncode, 0)
 
     def test_promotion_identity(self):
         # R6: source-bound identity; duplicate retries and unsafe references fail safely.
@@ -319,16 +319,16 @@ class LearningLoopTests(LifecycleCase):
         self.promote()
         path, record = self.durable()
         path.unlink()
-        result = self.command('okf.py', 'validate', '--json')
+        result = self.command('okf.py', 'validate', '--governance', '--json')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         issues = json.loads(result.stdout)
         self.assertTrue(any(x['level'] == 'warning' and 'source record' in x['message'] for x in issues))
-        self.assertEqual(self.command('okf.py', 'validate', '--strict').returncode, 1)
+        self.assertEqual(self.command('okf.py', 'validate', '--governance', '--strict').returncode, 1)
         path.write_text(json.dumps(dict(record, lessons=[])))
-        self.assertEqual(self.command('okf.py', 'validate').returncode, 1)
+        self.assertEqual(self.command('okf.py', 'validate', '--governance').returncode, 1)
         record['lessons'][0]['sha256'] = '0'*64
         path.write_text(json.dumps(record))
-        self.assertEqual(self.command('okf.py', 'validate').returncode, 1)
+        self.assertEqual(self.command('okf.py', 'validate', '--governance').returncode, 1)
 
     def test_checkpoint_retro(self):
         # R12: selection, deduplication, JSON/text parity, retired promotions stay promoted.

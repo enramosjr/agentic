@@ -124,17 +124,17 @@ class QueueTests(AutonomyTestCase):
         self.assertEqual((self.bundle / okf.STATUS_DOC).read_text(), status_before)
         self.assertIn("requirement IDs, dependency waves and file/fixture owners", status_before)
         self.assertIn("integrated commit evidence shared by batch members", status_before)
-        code, out, _ = self.run_cli("validate")
+        code, out, _ = self.run_cli("validate", "--governance")
         self.assertEqual(code, 0, out)
         self.assertEqual(okf._status_sections(self.bundle).keys(), set(okf.STATUS_SECTIONS))
         self.assertNotIn("status body is", out)
 
     def test_oversized_status_warns_without_failing_validate(self) -> None:
         self.set_section("In flight", "Custody narrative. " * 400)
-        code, out, _ = self.run_cli("validate")
+        code, out, _ = self.run_cli("validate", "--governance")
         self.assertEqual(code, 0, out)
         self.assertIn(f"(budget {okf.STATUS_BUDGET_CHARS})", out)
-        self.assertEqual(self.run_cli("validate", "--strict")[0], 1)
+        self.assertEqual(self.run_cli("validate", "--governance", "--strict")[0], 1)
 
     def test_states_are_derived_from_dependencies_and_children(self) -> None:
         self.append_tasks()
@@ -156,17 +156,17 @@ class QueueTests(AutonomyTestCase):
         rows = {row["id"]: row["state"] for row in json.loads(self.run_ok("queue", "--json"))}
         self.assertEqual(rows["B"], "READY")
         self.assertEqual(rows["C"], "NOT_READY")
-        self.assertEqual(self.run_cli("validate")[0], 0)
+        self.assertEqual(self.run_cli("validate", "--governance")[0], 0)
         self.assertIn("Held: B", self.run_ok("handoff"))
 
     def test_execution_hold_needs_a_resume_condition_and_cannot_close_work(self) -> None:
         self.append_tasks("\n### HELD — Waiting\n- State: IN_PROGRESS\n- Owner: worker@held\n- Hold: qualification limit\n")
-        code, out, _ = self.run_cli("validate")
+        code, out, _ = self.run_cli("validate", "--governance")
         self.assertEqual(code, 1)
         self.assertIn("Hold requires Unblock", out)
         path = self.bundle / okf.QUEUE_DOC
         path.write_text(path.read_text().replace("- State: IN_PROGRESS", "- State: DONE\n- Evidence: log.md\n- Unblock: authorization"))
-        self.assertIn("Hold applies only to unfinished", self.run_cli("validate")[1])
+        self.assertIn("Hold applies only to unfinished", self.run_cli("validate", "--governance")[1])
 
     def test_closing_children_makes_parent_ready(self) -> None:
         self.append_tasks()
@@ -184,7 +184,7 @@ class QueueTests(AutonomyTestCase):
             "\n### Q — Cycle two\n- State: READY\n- Depends: P\n"
             "\n### Y — Duplicate\n- State: READY\n"
         )
-        code, out, _ = self.run_cli("validate")
+        code, out, _ = self.run_cli("validate", "--governance")
         self.assertEqual(code, 1)
         for expected in (
             "X: State must be one of",
@@ -231,7 +231,7 @@ class ArchiveTests(AutonomyTestCase):
         self.assertEqual(rows["B"]["state"], "READY")
         done = json.loads(self.run_ok("queue", "--state", "DONE", "--json"))
         self.assertEqual([(row["id"], row["archived"]) for row in done], [("A", True)])
-        code, out, _ = self.run_cli("validate")
+        code, out, _ = self.run_cli("validate", "--governance")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.run_ok("queue", "--archive").strip(), "no DONE or CANCELLED tasks to archive")
 
@@ -244,14 +244,14 @@ class ArchiveTests(AutonomyTestCase):
         self.assertLess(archive.index("### E — Dropped"), archive.index("### D.1 — Child"))
         # D's only child is archived and DONE, so the parent is READY.
         self.assertIn("D", [row["id"] for row in json.loads(self.run_ok("queue", "--next", "--json"))])
-        self.assertEqual(self.run_cli("validate")[0], 0)
+        self.assertEqual(self.run_cli("validate", "--governance")[0], 0)
 
     def test_validate_rejects_open_archived_tasks_and_cross_file_duplicates(self) -> None:
         self.run_ok("queue", "--archive")
         archive = self.bundle / okf.ARCHIVE_DOC
         archive.write_text(archive.read_text() + "\n### R — Reopened\n- State: READY\n")
         self.append_tasks("\n### A — Reused ID\n- State: READY\n")
-        code, out, _ = self.run_cli("validate")
+        code, out, _ = self.run_cli("validate", "--governance")
         self.assertEqual(code, 1)
         self.assertIn("R: archived tasks must be DONE or CANCELLED, got 'READY'", out)
         self.assertIn("duplicate task id A (first at project/work-queue-archive.md line", out)
@@ -1650,6 +1650,7 @@ class DriverTests(AutonomyTestCase):
         # Copied into a repository that does not ignore __pycache__, as when the toolkit is adopted elsewhere.
         scripts = self.repo / ".ai" / "scripts"
         scripts.mkdir(parents=True)
+        shutil.copytree(SCRIPTS / "_vendor", scripts / "_vendor", ignore=shutil.ignore_patterns("__pycache__"))
         for name in ("okf.py", "learning.py", "autonomy_driver.py", "autonomy_hook.py", "pr_sync.py", "timed_check.py", "autonomy_progress.py", "autonomy_validation.py", "scratch.py", "review_guard.py", "ledger.py", "process_runtime.py", "framework_policy.py", "project_context.py"):
             shutil.copy(SCRIPTS / name, scripts / name)
         self.commit_all("add toolkit")

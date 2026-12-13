@@ -1,4 +1,4 @@
-# ADR 0005: A project-local, standard-library-only kit installed by copy and merge
+# ADR 0005: A project-local, offline kit installed by copy and merge
 
 - **Status:** Proposed (retroactive record of implemented behavior; pending maintainer acceptance)
 - **Recorded:** 2026-11-27
@@ -13,8 +13,9 @@ environment. Global agent settings are personal and shared across projects.
 
 ## Decision
 
-- All kit tooling is Python 3.9+ using only the standard library. Optional
-  dependencies (cryptography, cloud SDKs, Node) are limited to the
+- Kit tooling runs on Python 3.9+ using the standard library and a bundled
+  pure-Python YAML parser for OKF frontmatter. Optional dependencies
+  (cryptography, cloud SDKs, Node) are limited to the
   `deploy/authority/` source package, which is not installed into adopters.
 - `install.py TARGET`, run from a separate source checkout, copies an explicit
   `KIT` list into the target: `AGENTS.md`, `CLAUDE.md`, `.ai/`, adapter files
@@ -33,9 +34,8 @@ environment. Global agent settings are personal and shared across projects.
 - Each project pins its own kit version and can be inspected and diffed.
 - Upgrades are reruns of the installer. Drift is visible.
 - Copies mean every project must be updated individually.
-- The stdlib-only rule limits implementation choices (for example no YAML
-  library and no cryptography in the core kit), so the code carries its own
-  minimal parsers.
+- The installer copies the pinned YAML parser and its license. Adopters
+  can install and run the kit without fetching packages.
 
 ## Alternatives considered
 

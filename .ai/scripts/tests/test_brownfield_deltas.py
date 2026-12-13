@@ -42,6 +42,7 @@ class DeltaCase(unittest.TestCase):
         self.scripts.mkdir(parents=True)
         for source in SCRIPTS.glob('*.py'):
             shutil.copy2(source, self.scripts / source.name)
+        shutil.copytree(SCRIPTS / "_vendor", self.scripts / "_vendor", ignore=shutil.ignore_patterns("__pycache__"))
         self.git('init', '-q')
         self.git('config', 'gc.auto', '0')
         self.git('config', 'maintenance.auto', 'false')

@@ -939,12 +939,29 @@ class InstallE2ETests(InstallerCase):
 
     def test_installed_hooks_deny_untiered_source_edit_and_records_pass(self):
         self.installed()
+        index = self.target / "knowledge/index.md"
+        header = index.read_text(encoding="utf-8")
+        self.assertTrue(header.startswith('---\nokf_version: "0.3"\n---\n'))
         env = {k: v for k, v in os.environ.items() if k not in ("LIFECYCLE_GUARD", "OKF_AUTONOMOUS")}
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": str(self.target / "src/app.py")}, "cwd": str(self.target)}
         result = subprocess.run([sys.executable, ".ai/scripts/lifecycle.py", "hook"], cwd=self.target, input=json.dumps(payload), capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('"deny"', result.stdout)
         result = subprocess.run([sys.executable, ".ai/scripts/okf.py", "records"], cwd=self.target, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_upgrade_preserves_legacy_version_and_bundle_metadata(self):
+        self.installed()
+        path = self.target / "knowledge/index.md"
+        original = path.read_text(encoding="utf-8").replace(
+            'okf_version: "0.3"', 'okf_version: "0.2"\ntitle: Existing bundle\nx-team: {members: [ada]}'
+        )
+        path.write_text(original, encoding="utf-8")
+        self.commit()
+        self.run_install()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+        result = subprocess.run([sys.executable, ".ai/scripts/okf.py", "validate"], cwd=self.target,
+                                capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

@@ -27,7 +27,7 @@ In Claude Code and Cursor the analyst, planner, and reviewer run read-only by to
 
 ## Bundle layout
 
-The OKF bundle resides in the `knowledge/` directory and follows the OKF v0.2 layout. `okf.py init` creates the root files and the standard sections below:
+The OKF bundle resides in the `knowledge/` directory. `okf.py init` creates new bundles as OKF v0.3 with the root files and standard sections below:
 
 | Path | Purpose | Update Trigger |
 |------|---------|----------------|
@@ -106,11 +106,11 @@ Path conventions follow the OKF SPEC (§6.1, §6.2): links and path fields are e
 
 ## Frontmatter
 
-Follow the public [OKF SPEC](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md) for reserved files and concept frontmatter:
+Follow the public [OKF 0.3 specification](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) for reserved files and concept frontmatter:
 
 | File | Frontmatter rule |
 |------|------------------|
-| Bundle-root `knowledge/index.md` | MAY contain **only** `okf_version: "0.2"` (SPEC §8 / §12) |
+| Bundle-root `knowledge/index.md` | MAY contain `okf_version`, `title`, `description`, `license`, and extensions (SPEC §8 / §12) |
 | Any other `index.md` | **No** frontmatter (directory listing body only) (SPEC §8) |
 | Any `log.md` | **No** frontmatter; date headings `## YYYY-MM-DD`, newest first (SPEC §9) |
 | All other `.md` concept documents | **Required** parseable YAML frontmatter with non-empty `type` (SPEC §4 / §11) |
@@ -135,6 +135,14 @@ sources:
 ```
 
 `type` values are producer-defined, not centrally registered (SPEC §4.1). `evidence` is a repository extension key; consumers MUST tolerate unknown keys (SPEC §4.1). `verified` may be a single `{ by, at }` map or a list of them (SPEC §5.2). Actor strings in `generated.by` / `verified.by` follow SPEC §7: `<producer>/<version>` for agents and tools, `human:<id>` for people (required for human-authored or human-confirmed content), `process:<id>` for automated processes.
+
+Preserve unknown keys at every level and use `x-<producer>-<name>` for new extensions. Markdown without a non-empty string `type` is skipped during concept discovery.
+
+Use file-relative paths or paths starting with `/` relative to the bundle root. Percent-encode spaces and reserved characters in path segments. For legacy and unversioned bundles, unresolved relative path fields can fall back to the bundle root. Treat repository source citations outside the bundle as external evidence.
+
+Use `stamp generated` after a meaningful edit and `stamp verified` after a separate check. Keep earlier verification events for history. Only events at or after the last meaningful edit can contribute to trust. In a concept without `generated`, all valid events count. Use `stale_after` when a freshness deadline is known. Keep a deprecated concept at its old path and set `superseded_by` when a replacement exists.
+
+`okf.py validate` reports format errors and interoperability warnings. Use `validate --governance` for adopter document rules and `okf.py records` for the full adopter check including generated indexes and Git whitespace.
 
 ## Startup
 

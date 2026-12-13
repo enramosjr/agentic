@@ -152,6 +152,11 @@ class Relocation(unittest.TestCase):
 class AgentsBudget(unittest.TestCase):  # efficiency-pass R5
     BASELINES = ("9e13fce", "cc75e1a")  # AGENTS.md before reference material moved to .ai/agents-reference.md.
     NORMATIVE = re.compile(r"\b(?:MUST|SHOULD|MAY)\b")
+    OKF_03_REVISIONS = {
+        "### 5.1 Required YAML Frontmatter (OKF v0.2)": "### 5.1 YAML Frontmatter (OKF v0.3)",
+        '| Bundle-root `knowledge/index.md` | MAY contain **only** `okf_version: "0.2"` (SPEC §8 / §12) |':
+            '| Bundle-root `knowledge/index.md` | MAY contain `okf_version`, `title`, `description`, `license`, and extensions (SPEC §8 / §12) |',
+    }
 
     def baseline(self) -> str:
         bodies = []
@@ -173,7 +178,7 @@ class AgentsBudget(unittest.TestCase):  # efficiency-pass R5
         current = text("AGENTS.md").splitlines()
         for line in self.baseline().splitlines():
             if re.match(r"#{1,3} ", line):
-                self.assertIn(line, current)
+                self.assertIn(self.OKF_03_REVISIONS.get(line, line), current)
 
     def test_every_normative_sentence_survives_in_agents_md_or_a_linked_ai_doc(self) -> None:
         agents = text("AGENTS.md")
@@ -184,6 +189,7 @@ class AgentsBudget(unittest.TestCase):  # efficiency-pass R5
         for line in self.baseline().splitlines():
             line = re.sub(r"^\s*(?:>\s*)?(?:[-*]|\d+\.)?\s*", "", line)
             for sentence in re.split(r"(?<=\.)\s+", line):
+                sentence = self.OKF_03_REVISIONS.get(sentence, sentence)
                 if self.NORMATIVE.search(sentence) and self.flat(sentence).strip() not in corpus:
                     missing.append(sentence)
         self.assertEqual(missing, [])

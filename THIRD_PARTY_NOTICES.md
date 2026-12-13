@@ -32,3 +32,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## ruamel.yaml 0.18.16
+
+- **Used in:** `.ai/scripts/_vendor/ruamel_yaml-0.18.16.zip` for OKF frontmatter
+- **Source:** <https://pypi.org/project/ruamel.yaml/0.18.16/>
+- **License:** [MIT](.ai/scripts/_vendor/ruamel.yaml-0.18.16.dist-info/licenses/LICENSE)
+- **Wheel SHA-256:** `048f26d64245bae57a4f9ef6feb5b552a386830ef7a826f235ffb804c59efbba`
+- **Archive SHA-256:** `4bae73ac1922f97b690618d81b641fd3d51da8ae18dcb7d595ca9915fe8078c5`
+
+The runtime archive contains the wheel's unmodified `ruamel/yaml/` files and a
+local `ruamel/__init__.py` for Python's ZIP importer.

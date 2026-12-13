@@ -27,9 +27,9 @@ and mark the old one `Superseded by ADR NNNN`.
 |-----|----------|
 | [0001](adr/0001-enforce-lifecycle-with-hooks.md) | Enforce the lifecycle with harness hooks, not instructions |
 | [0002](adr/0002-one-lifecycle-four-tiers.md) | One lifecycle, right-sized by four tiers |
-| [0003](adr/0003-repository-as-memory-okf.md) | The repository is the memory: an OKF v0.2 knowledge bundle |
+| [0003](adr/0003-repository-as-memory-okf.md) | The repository is the memory: an OKF knowledge bundle |
 | [0004](adr/0004-vendor-neutral-governance-source.md) | One vendor-neutral governance source with thin harness adapters |
-| [0005](adr/0005-project-local-stdlib-kit.md) | A project-local, standard-library-only kit installed by copy and merge |
+| [0005](adr/0005-project-local-stdlib-kit.md) | A project-local, offline kit installed by copy and merge |
 | [0006](adr/0006-fingerprinted-evidence-ledger.md) | A fingerprinted evidence ledger with conservative reuse |
 | [0007](adr/0007-living-requirements-assurance.md) | Living requirements with mechanical assurance; judgment is never evidence |
 | [0008](adr/0008-approvals-are-recorded-claims.md) | Approvals are recorded claims; authentication belongs to a separate boundary |
