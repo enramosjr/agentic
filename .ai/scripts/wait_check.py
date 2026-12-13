@@ -85,7 +85,9 @@ def _alive(pid: int) -> bool:
 def _recorded_exit(log: Path) -> int | None:
     try:
         return int(_exit_path(log).read_text(encoding='utf-8').strip())
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, PermissionError, ValueError):
+        # PermissionError: Windows can deny the read while the record is being
+        # renamed into place. Treat it as not recorded yet.
         return None
 
 
@@ -137,7 +139,13 @@ def wait(log: Path, *, pid: int | None, fail: list[re.Pattern[str]], done: list[
         if hit:
             return 0, {"state": "done-match", "line": hit[1], "waited_seconds": elapsed}
         if pid is not None and not _alive(pid):
+            # The supervisor is gone, so there is no later poll: give a record
+            # that exists but cannot be read yet a moment to become readable.
+            retry_until = time.monotonic() + 5
             code = _recorded_exit(log)
+            while code is None and _exit_path(log).exists() and time.monotonic() < retry_until:
+                time.sleep(0.05)
+                code = _recorded_exit(log)
             if code is not None:
                 return code, {"state": "finished", "exit_code": code, "waited_seconds": elapsed}
             return LOST, {"state": "lost", "pid": pid, "waited_seconds": elapsed}
