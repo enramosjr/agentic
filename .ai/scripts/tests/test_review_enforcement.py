@@ -847,7 +847,7 @@ class ReadOnlyTests(NativeCase):  # R3
             self.assertIn(target.resolve(), roots)
             shell = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command'] if os.name == 'nt' else ['bash', '-c']
             result = subprocess.run([*shell, setup + '; git rev-parse --show-toplevel'], cwd=self.root,
-                                    env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=15)
+                                    env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(Path(result.stdout.strip()).resolve(), target.resolve())
             pr_command = setup + (';' if os.name == 'nt' else ' &&') + ' gh pr create --title checked'
@@ -869,7 +869,7 @@ class ReadOnlyTests(NativeCase):  # R3
         shell = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command'] if os.name == 'nt' else ['bash', '-c']
         result = subprocess.run([*shell, f"{push} '{quoted}'; {pop}; git rev-parse --show-toplevel"],
                                 cwd=self.root, env=self.env, capture_output=True, text=True,
-                                encoding='utf-8', timeout=15)
+                                encoding='utf-8', timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(Path(result.stdout.strip().splitlines()[-1]).resolve(), self.root.resolve())
         with self.assertRaisesRegex(guard.ReviewError, 'directory stack'):

@@ -9,10 +9,12 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "wait_check.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import process_runtime
+import wait_check
 
 
 class WaitCheckTests(unittest.TestCase):
@@ -112,6 +114,30 @@ class WaitCheckTests(unittest.TestCase):
             release.join()
             handle.close()
         self.assertFalse(Path(self.directory.name).exists())
+
+    def wait_with_locked_exit_record(self, denials, pid):
+        """Windows can deny a read while the exit record is being renamed into place."""
+        self.log.write_text("ok\n", encoding='utf-8')
+        record = wait_check._exit_path(self.log)
+        record.write_text("0\n", encoding='utf-8')
+        read_text, remaining = Path.read_text, [denials]
+
+        def locked(path, *args, **kwargs):
+            if path == record and remaining[0]:
+                remaining[0] -= 1
+                raise PermissionError(13, "Permission denied", str(path))
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", locked), mock.patch.object(wait_check, "_alive", lambda _: False):
+            return wait_check.wait(self.log, pid=pid, fail=[], done=[], max_seconds=5, interval=.01)
+
+    def test_locked_exit_record_is_read_on_the_next_poll(self):
+        code, record = self.wait_with_locked_exit_record(denials=1, pid=None)
+        self.assertEqual((code, record["state"]), (0, "finished"))
+
+    def test_locked_exit_record_of_an_exited_supervisor_is_not_lost(self):
+        code, record = self.wait_with_locked_exit_record(denials=3, pid=1)
+        self.assertEqual((code, record["state"]), (0, "finished"))
 
     def test_timeout_reports_running_and_leaves_check_alive(self):
         pid = self.start("import time; print('progress 1', flush=True); time.sleep(60)")
